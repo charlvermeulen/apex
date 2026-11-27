@@ -23,7 +23,9 @@ Plan of record: `C:\Users\James\.claude\plans\start-converting-the-app-robust-le
 | 6 | VAT (vat_periods table + assertPostingDate port of checkPostingDate 2791) | ✅ done on `batch-6/vat-periods` (2026-11-26) |
 | 7 | reports/budgets/exports + closing journal + FY totals recompute | ✅ done on `batch-7/reports-budgets-exports` (2026-11-26) |
 | 8 | dashboard KPIs/ratios + customer statements + statement run + outbox + PAYE/taxcal + GL journal importers | ✅ done on `batch-8/statements-paye-taxcal` (2026-11-27) |
-| after | legacy localStorage backfill importer, banking, remaining custom rep tabs | deferred |
+| 9 (planned) | Banking module (accounts/reconciliation/transactions + cashbook batches `cx`, deferred from batch 2) + remaining customers/suppliers rep tabs (listing/registers/age analysis/control recs) | pending |
+| 10 (planned) | Notifications wiring (poNotifyRequestor + svcNotify through the batch-8 outbox/mailer) + Tax Computation report tab (still ready:false) + posting-blocked activity-log rows + leftover batch-2 deviations (receipt allocation, period-filtered sub-journal lists, sitypes rename) | pending |
+| after | legacy localStorage backfill importer (no oracle — needs own design, plan §7 open option); then update `main` on GitHub (setup.md: only when the whole conversion is done) | deferred |
 
 ## Batch 8 — done (2026-11-27)
 
@@ -57,6 +59,12 @@ Branch `batch-8/statements-paye-taxcal`. Migration `016_email_outbox.sql` (`emai
 - Statement runs were DOM-only in legacy (lost per session) — persisted here; run numbering is per company per year prefix instead of legacy srN resetting on reload.
 - Mailto bulk emails open one mailtab per customer, exactly like legacy.
 - Dashboard tax row is fixed 27% (dashFin 5291 verbatim; companies.tax_rate exists but legacy didn't read it here).
+
+### Next session — resume pointers
+- Batch 9 scope: Banking (legacy 1103+ pages, bank statement balance/reconciliation/transactions + cashbook batch importer `cx` 2321/2414 from batch 2's deferred list) + customers/suppliers rep tabs never ported (cust: rlist 471, rreg/rage/rrec 473-479; sup: rlist/rpur/rreg/rage/rrec 656). Only the reports-module versions of some of these shipped (Sales by Customer, PO, GRN, Supplier Invoices).
+- Batch 10 scope: wire poNotifyRequestor + svcNotify through `src/mailer.ts` + outbox (both cols/hooks already exist: supplier_invoices notifications, service_calls n_created/n_done), Tax Computation report (repTabs ready:false row: legacy source around 4134+), checkPostingDate logEv hook (blocked attempts currently unlogged — batch 6 note), batch-2 deviation leftovers (receipt allocation to invoices, sub-journal period filters, sitypes rename/edit).
+- Demo seed timeline note: today (2026-11-27) is OUTSIDE the seeded open FY (2025/26 ends 2026-03-31) — posting dates in tests must use ≤ 2026-03-31, or the FY gap guard rejects with verbatim 'No financial year exists for …'.
+- Test-account passwords after a mid-session validation: a change-password during validation persists until reset-demo; after the wipe they're the `@2025` seeds again. Validation scripts must use username-free passwords (pwIssues rule).
 
 ## Batch 7 — done (2026-11-26)
 
