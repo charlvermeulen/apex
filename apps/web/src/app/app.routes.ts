@@ -12,6 +12,7 @@ import {
   CustListComponent, CustAddComponent,
 } from './pages/customers/customers.pages';
 import { CustSiComponent, CustCnComponent, CustRcptComponent, CustJnlComponent, CustEnqComponent, AgedComponent } from './pages/customers/customers-trans.pages';
+import { StmtsComponent, CustRunComponent } from './pages/customers/customers-stmt.pages';
 import { SupListComponent, SupAddComponent, SupJnlComponent, SupEnqComponent } from './pages/suppliers/suppliers.pages';
 import { ProcurementComponent, PiComponent, DnComponent, PoComponent, GrnComponent } from './pages/procurement/procurement.pages';
 import { InvItemsComponent, InvCatsComponent, InvItemAddComponent, InvCardComponent, InvValComponent, InvPreqComponent, InvPretComponent } from './pages/inventory/inventory.pages';
@@ -21,6 +22,8 @@ import { CbRunComponent, CbMetersComponent, CbPeriodsComponent, CbEscComponent, 
 import { SvCallsComponent, SvReqsComponent, SvWoComponent, SvWipComponent, SvSlaComponent } from './pages/service/service.pages';
 import { VatComponent } from './pages/vat/vat.pages';
 import { ReportsComponent } from './pages/reports/reports.pages';
+import { PayeComponent } from './pages/paye.component';
+import { TaxcalComponent } from './pages/taxcal.component';
 import {
   SettingsComponent, CompanyTaxComponent, YearsComponent, CompaniesTabComponent,
   UsersComponent, RolesComponent, EmailComponent, LogComponent, SitypesComponent,
@@ -35,8 +38,10 @@ const custTabs: ModTab[] = [
   { label: 'Credit Notes', path: '/customers/cn', sec: 'trans', icon: 'ti-file-minus' },
   { label: 'Receipts', path: '/customers/rcpt', sec: 'trans', icon: 'ti-cash' },
   { label: 'Customer Journals', path: '/customers/jnl', sec: 'trans', icon: 'ti-book' },
+  { label: 'Statement Run', path: '/customers/run', sec: 'trans', icon: 'ti-report' },
   { label: 'Account Enquiry', path: '/customers/enq', sec: 'enq', icon: 'ti-zoom-money' },
   { label: 'Aged Debtors', path: '/customers/aged', sec: 'enq', icon: 'ti-clock-hour-4' },
+  { label: 'Customer Statements', path: '/customers/stmt', sec: 'rep', icon: 'ti-mail-forward' },
   { label: 'Contract Invoices', path: '/customers/cinvc', sec: 'trans', icon: 'ti-file-certificate' },
 ];
 const supTabs: ModTab[] = [
@@ -133,6 +138,8 @@ export const routes: Routes = [
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
       { path: 'dashboard', component: DashboardComponent },
+      { path: 'paye', component: PayeComponent, data: { mod: 'paye' }, canActivate: [canSecGuard] },
+      { path: 'taxcal', component: TaxcalComponent, data: { mod: 'taxcal' }, canActivate: [canSecGuard] },
       // GL: /gl/jnl hosts both the list and the entry form (New Journal Entry tab deep-links with ?new=1 handled client-side)
       {
         path: 'gl', component: ModTabsComponent,
@@ -160,8 +167,10 @@ export const routes: Routes = [
           { path: 'cn', component: CustCnComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'rcpt', component: CustRcptComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'jnl', component: CustJnlComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
+          { path: 'run', component: CustRunComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'enq', component: CustEnqComponent, data: { mod: 'customers', sec: 'enq' }, canActivate: [canSecGuard] },
           { path: 'aged', component: AgedComponent, data: { mod: 'customers', sec: 'enq', kind: 'cust' }, canActivate: [canSecGuard] },
+          { path: 'stmt', component: StmtsComponent, data: { mod: 'customers', sec: 'rep' }, canActivate: [canSecGuard] },
           { path: 'cinvc', component: CustCinvComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
         ],
       },

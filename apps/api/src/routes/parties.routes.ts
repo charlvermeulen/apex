@@ -13,7 +13,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ageBucket = (d: number): number => d <= 30 ? 0 : d <= 60 ? 1 : d <= 90 ? 2 : d <= 120 ? 3 : 4;
 const daysBetween = (a: string, b: string): number => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 
-async function ageParties(companyId: string | undefined, kind: 'cust' | 'sup', asAt: string) {
+export async function ageParties(companyId: string | undefined, kind: 'cust' | 'sup', asAt: string) {
   const table = kind === 'cust' ? 'customers' : 'suppliers';
   const ledger = (await q(
     `select party_code, entry_date, ref, description, debit::float as debit, credit::float as credit from party_ledger

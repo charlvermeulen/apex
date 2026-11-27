@@ -20,6 +20,7 @@ import { billing } from './routes/billing.routes.js';
 import { service } from './routes/service.routes.js';
 import { vat } from './routes/vat.routes.js';
 import { reports } from './routes/reports.routes.js';
+import { statements } from './routes/statements.routes.js';
 import { ApiError, AuthedReq } from './middleware.js';
 
 const app = express();
@@ -45,6 +46,7 @@ app.use('/api', billing);
 app.use('/api', service);
 app.use('/api', vat);
 app.use('/api/reports', reports);
+app.use('/api', statements);
 
 // errors: {error} shape, 500 never leaks SQL
 app.use((err: unknown, _req: AuthedReq, res: express.Response, _next: express.NextFunction) => {

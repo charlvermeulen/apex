@@ -206,3 +206,24 @@ body.locked .app{visibility:hidden}
 .pw-hint{font-size:11px;color:var(--txm);margin-top:4px}
 .form-err{display:none;margin:10px 0 0;padding:9px 12px;border-radius:8px;font-size:12.5px;background:var(--dnl);border:1px solid var(--dnb);color:var(--dn)}
 .chk{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--bl);font-size:13px}.chk:last-child{border-bottom:none}.chk i{font-size:18px;margin-top:1px}
+
+/* ── Batch 8: dashboard ratios/chart, tax calendar, payroll rows (legacy 119-149) ── */
+.rr{display:flex;align-items:center;justify-content:space-between;padding:11px 0;border-bottom:1px solid var(--bl)}
+.rr:last-child{border-bottom:none}
+.rr-name{font-size:13px;font-weight:600}
+.rr-desc{font-size:12px;color:var(--txm);margin-top:2px}
+.rr-val{font-size:14px;font-weight:700;color:var(--ac)}
+.mc{display:flex;align-items:flex-end;gap:4px;height:52px;margin-top:10px}
+.bar{flex:1;background:var(--ac);border-radius:3px 3px 0 0;opacity:.65;min-height:4px}
+.bar:hover{opacity:1}
+.cal-i{display:flex;align-items:center;gap:14px;padding:11px 0;border-bottom:1px solid var(--bl)}
+.cal-i:last-child{border-bottom:none}
+.cal-d{min-width:46px;text-align:center;background:var(--bg2);border-radius:8px;padding:7px 4px}
+.cal-dd{font-size:17px;font-weight:700}
+.cal-mm{font-size:10px;color:var(--txm);text-transform:uppercase}
+.pe{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--bl)}
+.pe:last-child{border-bottom:none}
+.cbdg{font-size:11px;padding:2px 9px;border-radius:20px;font-weight:600}
+.bdg-ok{background:var(--okl);color:var(--ok)}
+.bdg-wn{background:var(--wnl);color:var(--wn)}
+.bdg-dn{background:var(--dnl);color:var(--dn)}
