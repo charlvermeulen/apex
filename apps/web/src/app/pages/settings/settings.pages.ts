@@ -760,11 +760,11 @@ export class EmailComponent {
 
 
 // ── Sales Item Types (NIT — Settings tab, legacy 5390-5412) ──
-// ── Sales Item Types (NIT — legacy 5390–5412). No edit endpoint; delete = deactivate. ──
+// ── Sales Item Types (NIT — legacy 5390–5412; edit added batch 10 with the legacy saveNIT validation). Delete = deactivate. ──
 @Component({
   selector: 'app-settings-sitypes', imports: [FormsModule],
   template: `
-  <div class="card" style="margin-bottom:16px"><div class="card-title">Add Non-Inventory Item Type</div>
+  <div class="card" style="margin-bottom:16px"><div class="card-title">{{editing() ? 'Edit ' + editing() : 'Add Non-Inventory Item Type'}}</div>
     <div class="fr3">
       <div class="fg"><label>Name *</label><input [(ngModel)]="f.name" maxlength="50" placeholder="e.g. Installation Labour"></div>
       <div class="fg"><label>Default price (excl. VAT)</label><input type="number" [(ngModel)]="f.price" min="0" step="0.01" placeholder="0.00"></div>
@@ -773,20 +773,22 @@ export class EmailComponent {
       <option value="">— Select —</option>
       @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} — {{a.name}}</option> }</select></div></div>
     <div class="form-err" [style.display]="err() ? 'block' : 'none'">{{err()}}</div>
-    <div class="btn-grp"><button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-plus"></i> Add Item Type</button>
-      <button class="btn btn-s" (click)="reset()">Cancel</button></div></div>
+    <div class="btn-grp"><button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-plus"></i> {{editing() ? 'Save Changes' : 'Add Item Type'}}</button>
+      @if (editing()) { <button class="btn btn-s" (click)="cancelEdit()">Cancel edit</button> }
+    </div></div>
   <div class="card"><div class="card-title">Non-Inventory Item Types</div>
-    <table><thead><tr><th>Code</th><th>Name</th><th class="tr">Default price</th><th>VAT</th><th>GL account</th><th>Status</th><th style="width:130px">Action</th></tr></thead>
+    <table><thead><tr><th>Code</th><th>Name</th><th class="tr">Default price</th><th>VAT</th><th>GL account</th><th>Status</th><th style="width:190px">Action</th></tr></thead>
     <tbody>
       @for (t of list(); track t.code) {
         <tr><td>{{t.code}}</td><td><strong>{{t.name}}</strong></td><td class="tr">{{fmtR(t.price)}}</td><td>{{t.vat === '15' ? '15%' : '0%'}}</td><td>{{t.gl}}</td>
           <td><span class="chip" [class.c-ok]="t.active" [class.c-nt]="!t.active">{{t.active ? 'Active' : 'Inactive'}}</span></td>
-          <td>@if (t.active) { <button class="btn btn-s btn-sm" (click)="deactivate(t)">Deactivate</button> }</td></tr>
+          <td style="display:flex;gap:6px"><button class="btn btn-s btn-sm" (click)="edit(t)">Edit</button>
+            @if (t.active) { <button class="btn btn-s btn-sm" (click)="deactivate(t)">Deactivate</button> }</td></tr>
       } @empty { <tr><td colspan="7" style="color:var(--txm)">No item types yet.</td></tr> }
     </tbody></table></div>`,
 })
 export class SitypesComponent {
-  fmtR = fmtR; 
+  fmtR = fmtR;
   abs = Math.abs;
   private api = inject(ApiService);
   private toast = inject(ToastService);
@@ -794,6 +796,7 @@ export class SitypesComponent {
   list = signal<{ code: string; name: string; price: number; gl: string; vat: string; active: boolean }[]>([]);
   accs = signal<{ code: string; name: string }[]>([]);
   busy = signal(false); err = signal('');
+  editing = signal('');
   f = { name: '', price: 0, vat: '15', gl: '' };
 
   constructor() { void this.reload(); }
@@ -805,11 +808,18 @@ export class SitypesComponent {
     this.list.set(l); this.accs.set(a); this.cdr.detectChanges();
   }
   reset() { this.f = { name: '', price: 0, vat: '15', gl: '' }; this.err.set(''); }
+  edit(t: { code: string; name: string; price: number; gl: string; vat: string }) {
+    this.editing.set(t.code); this.f = { name: t.name, price: t.price, vat: t.vat, gl: t.gl }; this.err.set(''); this.cdr.detectChanges();
+  }
+  cancelEdit() { this.editing.set(''); this.reset(); this.cdr.detectChanges(); }
   async save() {
     this.err.set(''); this.busy.set(true);
     try {
-      const r = await this.api.post<{ code: string }>('/sitypes', { name: this.f.name.trim(), price: Number(this.f.price), gl: this.f.gl, vat: this.f.vat });
-      this.toast.show('Item type ' + r.code + ' added.'); this.reset(); await this.reload();
+      const body = { name: this.f.name.trim(), price: Number(this.f.price), gl: this.f.gl, vat: this.f.vat };
+      if (this.editing()) await this.api.patch('/sitypes/' + this.editing(), body);
+      else await this.api.post<{ code: string }>('/sitypes', body);
+      this.toast.show('Item type saved.');
+      this.editing.set(''); this.reset(); await this.reload();
     } catch (e) { this.err.set((e as ApiError).message); }
     finally { this.busy.set(false); this.cdr.detectChanges(); }
   }

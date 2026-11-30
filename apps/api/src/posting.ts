@@ -69,19 +69,24 @@ export const vatLabel = (st: string, en: string): string => {
 };
 
 // Port of checkPostingDate (legacy 2791–2799), VAT-period check landed with batch 6 (3976).
-export const checkPostingDate = async (c: Client, companyId: string, iso: string): Promise<string> => {
-  if (!iso) return 'Enter a posting date.';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 'Enter a posting date.';
+// Batch 10: blocked attempts are logged (legacy 2797 logEv 'Posting blocked'). logEv writes on
+// the pool, so the row survives the caller's rollback; user optional for system-side checks.
+type Who = { id?: string; username?: string } | null | undefined;
+export const checkPostingDate = async (c: Client, companyId: string, iso: string, user?: Who): Promise<string> => {
+  const { logEv } = await import('./middleware.js');
+  const blocked = async (e: string): Promise<string> => { void logEv(user?.id ?? null, user?.username || '—', 'Posting blocked', iso + ' — ' + e.slice(0, 80), companyId); return e; };
+  if (!iso) return blocked('Enter a posting date.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return blocked('Enter a posting date.');
   const fys = (await c.query('select id, name, start, end_date as "end", status from financial_years where company_id = $1 order by start', [companyId])).rows;
   const fy = fys.find((f: any) => iso >= f.start && iso <= f.end);
-  if (!fy) return `No financial year exists for ${fmtD(iso)}. Add one under Settings → Financial Years.`;
+  if (!fy) return await blocked(`No financial year exists for ${fmtD(iso)}. Add one under Settings → Financial Years.`);
   if (fy.status !== 'open')
-    return `${fy.name} is closed, so posting dates in it are blocked. Ask an administrator to reopen it under Settings → Financial Years.`;
+    return await blocked(`${fy.name} is closed, so posting dates in it are blocked. Ask an administrator to reopen it under Settings → Financial Years.`);
   const vp = (await c.query(
     `select start, end_date as "end" from vat_periods where company_id = $1 and status = 'closed' and start <= $2 and end_date >= $2`,
     [companyId, iso],
   )).rows[0];
-    if (vp) return `The VAT period ${vatLabel(vp.start, vp.end)} is closed, so documents dated ${fmtD(iso)} cannot be posted. Reopen it under VAT Returns → VAT Periods.`;
+    if (vp) return await blocked(`The VAT period ${vatLabel(vp.start, vp.end)} is closed, so documents dated ${fmtD(iso)} cannot be posted. Reopen it under VAT Returns → VAT Periods.`);
   return '';
 };
 

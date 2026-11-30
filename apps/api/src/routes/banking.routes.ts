@@ -1,11 +1,11 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
 import { checkPostingDate, nextDocRef, r2, withTx, type Client } from '../posting.js';
 
 // Banking module (legacy page-banking 1099 + cashbook batches gl-cbatch 313, batch-2 deferred).
-// Legacy module has no section bar — guarded banking '*' like vat.
+// Legacy module has no section bar â€” guarded banking '*' like vat.
 export const banking = Router();
 banking.use(requireAuth);
 
@@ -59,7 +59,7 @@ banking.post('/banking/accounts', requireCan('banking', '*'), async (req: Authed
          values ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [req.companyId, p.glCode, p.name, p.bankName, p.accNo, p.branchCode, p.atype, p.active],
       );
-      await logEv(req.user!.id, req.user!.username, 'Bank account added', `${p.name} · ${p.glCode}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Bank account added', `${p.name} Â· ${p.glCode}`, req.companyId);
       res.status(201).json({ ok: true });
     });
   } catch (e) { next(e); }
@@ -91,10 +91,10 @@ banking.patch('/banking/accounts/:id', requireCan('banking', '*'), async (req: A
   } catch (e) { next(e); }
 });
 
-// ── Recon (page-banking/bank-recon 1124–1152) ──
+// â”€â”€ Recon (page-banking/bank-recon 1124â€“1152) â”€â”€
 // Adopted semantics: statement balance from the latest imported line's running balance (or stmt_open);
 // outstanding items are the UNMATCHED statement lines (deposits added, cheques subtracted); adjusted is
-// compared against the GL book balance — the demo seed reconciles exactly like the legacy demo card.
+// compared against the GL book balance â€” the demo seed reconciles exactly like the legacy demo card.
 async function reconRow(c: Client, companyId: string, id: string) {
   const ba = (await c.query(
     `select ba.id, ba.gl_code, ba.name, ba.bank_name, ba.acc_no, ba.stmt_open::float as "stmtOpen",
@@ -140,7 +140,7 @@ banking.get('/banking/txns', requireCan('banking', '*'), async (req: AuthedReq, 
   } catch (e) { next(e); }
 });
 
-// statement import (legacy Import Statement alert 1156 — real CSV rows parsed client-side)
+// statement import (legacy Import Statement alert 1156 â€” real CSV rows parsed client-side)
 banking.post('/banking/txns', requireCan('banking', '*'), async (req: AuthedReq, res, next) => {
   try {
     const p = z.object({
@@ -178,7 +178,7 @@ banking.post('/banking/txns/:id/match', requireCan('banking', '*'), async (req: 
       if (t.matched) throw new ApiError(409, 'This transaction is already matched.');
       const bank = (await c.query('select gl_code from bank_accounts where company_id = $1 and id = $2', [req.companyId, t.bank_id])).rows[0];
       const want = r2(t.cr || t.dr);
-      const side = t.cr > 0 ? 'dr' : 'cr'; // statement deposit ↔ cashbook debit leg, payment ↔ credit leg
+      const side = t.cr > 0 ? 'dr' : 'cr'; // statement deposit â†” cashbook debit leg, payment â†” credit leg
       const cand = (await c.query(
         `select j.ref, l.seq from journals j join journal_lines l on l.journal_id = j.id
           where j.company_id = $1 and j.src_type = 'cashbook' and j.src_id = $2 and j.status = 'Posted'
@@ -195,9 +195,9 @@ banking.post('/banking/txns/:id/match', requireCan('banking', '*'), async (req: 
   } catch (e) { next(e); }
 });
 
-// ── Cashbook batches (legacy gl-cbatch 313 + saveBatch cx 2267–2283, batch-2 deferred) ──
+// â”€â”€ Cashbook batches (legacy gl-cbatch 313 + saveBatch cx 2267â€“2283, batch-2 deferred) â”€â”€
 // Journal rows: src_type 'cashbook', src_id = bank gl_code. Receipt: Dr bank / Cr contra (/Cr VAT out);
-// Payment: Cr bank / Dr contra (/Dr VAT in) — the gl-cbatch notice verbatim.
+// Payment: Cr bank / Dr contra (/Dr VAT in) â€” the gl-cbatch notice verbatim.
 
 const cxLine = z.object({
   date: z.string().optional().default(''),
@@ -251,7 +251,7 @@ banking.post('/banking/batches', requireCan('banking', '*'), async (req: AuthedR
       lines: z.array(cxLine).min(1),
     }).parse(req.body);
     await withTx(async (c) => {
-      // saveBatch('cx') verbatim checks (2267–2279)
+      // saveBatch('cx') verbatim checks (2267â€“2279)
       if (!p.desc) throw new ApiError(400, 'Enter a batch description.');
       if (!/^\d{4}$/.test(p.bank)) throw new ApiError(400, 'Choose a bank account.');
       const bank = (await c.query('select ba.id, ba.gl_code, ba.name, a.type as gltype from bank_accounts ba join accounts a on a.company_id = ba.company_id and a.code = ba.gl_code where ba.company_id = $1 and ba.gl_code = $2 and ba.active', [req.companyId, p.bank])).rows[0];
@@ -267,17 +267,17 @@ banking.post('/banking/batches', requireCan('banking', '*'), async (req: AuthedR
       if (p.status === 'Posted') {
         const dates = [p.date, ...L.map((l) => l.date).filter(Boolean)];
         for (const d of dates) {
-          const pe = await checkPostingDate(c, req.companyId!, d);
+          const pe = await checkPostingDate(c, req.companyId!, d, req.user);
           if (pe) throw new ApiError(400, pe);
         }
         // VAT legs need the tax accounts (batch-5 precedent: named 400 guard)
         if (f.vo > 0) {
           const v = (await c.query('select 1 as x from accounts where company_id = $1 and code = \'9100\'', [req.companyId])).rows.length;
-          if (!v) throw new ApiError(400, 'Cashbook needs account 9100 — VAT Output (Payable) on the Chart of Accounts.');
+          if (!v) throw new ApiError(400, 'Cashbook needs account 9100 â€” VAT Output (Payable) on the Chart of Accounts.');
         }
         if (f.vi > 0) {
           const v = (await c.query('select 1 as x from accounts where company_id = $1 and code = \'6300\'', [req.companyId])).rows.length;
-          if (!v) throw new ApiError(400, 'Cashbook needs account 6300 — VAT Input (Claimable) on the Chart of Accounts.');
+          if (!v) throw new ApiError(400, 'Cashbook needs account 6300 â€” VAT Input (Claimable) on the Chart of Accounts.');
         }
       }
       const ref = await nextCxRef(c, req.companyId!, p.date);
@@ -299,7 +299,7 @@ banking.post('/banking/batches', requireCan('banking', '*'), async (req: AuthedR
             [jid, req.companyId, seq, g.a, l.nar || null, r2(g.dr), r2(g.cr)]);
         }
       }
-      await logEv(req.user!.id, req.user!.username, p.status === 'Posted' ? 'Cashbook batch posted' : 'Cashbook batch saved open', `${ref} · ${p.desc}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, p.status === 'Posted' ? 'Cashbook batch posted' : 'Cashbook batch saved open', `${ref} Â· ${p.desc}`, req.companyId);
       res.status(201).json({ ref, id: jid, net: f.net, rc: f.rc, pa: f.pa, vo: f.vo, vi: f.vi });
     });
   } catch (e) { next(e); }
@@ -312,7 +312,7 @@ banking.patch('/banking/batches/:id/post', requireCan('banking', '*'), async (re
       if (!b) throw new ApiError(404, 'Batch not found.');
       if ((await c.query(`select 1 as x from journals where id = $1 and status = 'Posted'`, [b.id])).rows.length)
         return res.json({ ok: true });
-      const pe = await checkPostingDate(c, req.companyId!, b.journal_date);
+      const pe = await checkPostingDate(c, req.companyId!, b.journal_date, req.user);
       if (pe) throw new ApiError(400, pe);
       await c.query(`update journals set status = 'Posted' where id = $1`, [b.id]);
       await logEv(req.user!.id, req.user!.username, 'Cashbook batch posted', String(b.ref), req.companyId);
@@ -325,7 +325,7 @@ banking.patch('/banking/batches/:id/post', requireCan('banking', '*'), async (re
 banking.get('/banking/figures', requireCan('banking', '*'), async (_req: AuthedReq, res, next) => {
   try {
     res.json((await q(
-      `select ba.gl_code, ba.gl_code || ' — ' || ba.name as label,
+      `select ba.gl_code, ba.gl_code || ' â€” ' || ba.name as label,
               (a.opening_balance + coalesce((select sum(l.debit - l.credit) from journal_lines l join journals j on j.id = l.journal_id
                 where l.company_id = ba.company_id and l.account_code = ba.gl_code and j.status = 'Posted'), 0))::float as bal
          from bank_accounts ba

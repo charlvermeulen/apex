@@ -1,4 +1,4 @@
-import { Routes } from '@angular/router';
+﻿import { Routes } from '@angular/router';
 import { authGuard, canSecGuard } from './core/guards';
 import { ModTabsComponent, type ModTab } from './core/mod-tabs';
 import { LoginComponent } from './pages/login.component';
@@ -105,7 +105,7 @@ const svcTabs: ModTab[] = [
   { label: 'Work In Progress', path: '/service/wip', sec: 'enq', icon: 'ti-progress' },
   { label: 'Call SLA', path: '/service/sla', sec: 'enq', icon: 'ti-stopwatch' },
 ];
-// legacy VAT module is section-less — all tabs sit in one flat bar (sec 'maint' keeps ModTabs single-section)
+// legacy VAT module is section-less â€” all tabs sit in one flat bar (sec 'maint' keeps ModTabs single-section)
 const vatTabs: ModTab[] = [
   { label: 'Dashboard', path: '/vat/dash', sec: 'maint', icon: 'ti-dashboard' },
   { label: 'Detail', path: '/vat/detail', sec: 'maint', icon: 'ti-list-details' },
@@ -125,7 +125,7 @@ const repTabs: ModTab[] = [
   { label: 'Balance Sheet', path: '/reports/bs', sec: 'fin', icon: 'ti-building-bank' },
   { label: 'VAT201 Return', path: '/reports/vat', sec: 'stat', icon: 'ti-percentage' },
   { label: 'VAT Period Summary', path: '/reports/vper', sec: 'stat', icon: 'ti-calendar-stats' },
-  { label: 'Tax Computation', path: '/reports/tax', sec: 'stat', icon: 'ti-calculator', ready: false },
+  { label: 'Tax Computation', path: '/reports/tax', sec: 'stat', icon: 'ti-calculator' },
   { label: 'Financial Years', path: '/reports/fyr', sec: 'stat', icon: 'ti-calendar-event' },
   { label: 'Budget', path: '/reports/bud', sec: 'bud', icon: 'ti-pencil-dollar' },
   { label: 'Budget vs Actual', path: '/reports/bva', sec: 'bud', icon: 'ti-chart-infographic' },
@@ -228,7 +228,7 @@ export const routes: Routes = [
       },
       {
         path: 'inventory', component: ModTabsComponent,
-        data: { mod: 'inventory', title: 'Inventory', sub: 'Manage stock categories & items — linked to GL account 6200', tabs: invTabs },
+        data: { mod: 'inventory', title: 'Inventory', sub: 'Manage stock categories & items â€” linked to GL account 6200', tabs: invTabs },
         canActivate: [canSecGuard],
         children: [
           { path: '', pathMatch: 'full', redirectTo: 'items' },
@@ -304,7 +304,7 @@ export const routes: Routes = [
       },
       {
         path: 'vat', component: ModTabsComponent,
-        data: { mod: 'vat', title: 'VAT Returns', sub: 'VAT Act 89 of 1991 — SARS eFiling', tabs: vatTabs },
+        data: { mod: 'vat', title: 'VAT Returns', sub: 'VAT Act 89 of 1991 â€” SARS eFiling', tabs: vatTabs },
         canActivate: [canSecGuard],
         children: [
           { path: '', pathMatch: 'full', redirectTo: 'dash' },
@@ -315,7 +315,7 @@ export const routes: Routes = [
       },
       {
         path: 'reports', component: ModTabsComponent,
-        data: { mod: 'reports', title: 'Reports & Budgets', sub: 'IFRS for SMEs · SARS', tabs: repTabs, secLabels: { fin: 'Financial Reports', stat: 'Statutory Reports', ops: 'Operation Reports', bud: 'Budgets' } },
+        data: { mod: 'reports', title: 'Reports & Budgets', sub: 'IFRS for SMEs Â· SARS', tabs: repTabs, secLabels: { fin: 'Financial Reports', stat: 'Statutory Reports', ops: 'Operation Reports', bud: 'Budgets' } },
         canActivate: [canSecGuard],
         children: repChildren,
       },
@@ -340,3 +340,4 @@ export const routes: Routes = [
   },
   { path: '**', redirectTo: '' },
 ];
+

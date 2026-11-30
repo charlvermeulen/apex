@@ -1,4 +1,4 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
@@ -12,7 +12,7 @@ const fyIdFor = async (c: Client, companyId: string, date: string): Promise<stri
 
 export { fyIdFor };
 
-// ── Sales Invoices (legacy saveSI2 5445–5460 + glJournalBase 5539–5542) ──
+// â”€â”€ Sales Invoices (legacy saveSI2 5445â€“5460 + glJournalBase 5539â€“5542) â”€â”€
 
 const siSchema = z.object({
   customer: z.string().trim(),
@@ -53,9 +53,9 @@ sales.post('/sales-invoices', requireCan('customers', 'trans'), async (req: Auth
       if (!p.date) throw new ApiError(400, 'Enter the invoice date.');
       if (!p.due) throw new ApiError(400, 'Enter the due date.');
       if (p.due < p.date) throw new ApiError(400, 'The due date cannot be before the invoice date.');
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
-      // line-level checks, port of saveSI2 loop (5449–5452)
+      // line-level checks, port of saveSI2 loop (5449â€“5452)
       for (const l of p.lines) {
         if (!l.item) throw new ApiError(400, 'Select an item on every line (choose the Item Type first).');
         if (!(l.qty > 0)) throw new ApiError(400, 'Every line needs a quantity above zero.');
@@ -84,10 +84,10 @@ sales.post('/sales-invoices', requireCan('customers', 'trans'), async (req: Auth
         const avail = r2(await siOnHand(c, req.companyId!, sku));
         if (n > avail + 0.0001) {
           const key = (await c.query('select name from stock_items where company_id = $1 and sku = $2', [req.companyId, sku])).rows[0]?.name ?? sku;
-          throw new ApiError(400, `Not enough stock of “${sku} — ${key}”: ${avail} available, ${n} on this invoice.`);
+          throw new ApiError(400, `Not enough stock of â€œ${sku} â€” ${key}â€: ${avail} available, ${n} on this invoice.`);
         }
       }
-      // totals (saveSI2 5455): ex = Σ qty*price, vat = Σ r2(qty*price*vat/100)
+      // totals (saveSI2 5455): ex = Î£ qty*price, vat = Î£ r2(qty*price*vat/100)
       const ex = r2(resolved.reduce((t, l) => t + l.qty * l.price, 0));
       const vat = r2(resolved.reduce((t, l) => t + r2(l.qty * l.price * l.vat / 100), 0));
       const tot = r2(ex + vat);
@@ -98,7 +98,7 @@ sales.post('/sales-invoices', requireCan('customers', 'trans'), async (req: Auth
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
         [req.companyId, id, fyId, cust.code, p.date, p.due, p.ref || null, ex, vat, tot],
       );
-      // journal lines per glJournalBase (5539–5542)
+      // journal lines per glJournalBase (5539â€“5542)
       const lines: { acc: string; dr: number; cr: number; desc?: string }[] = [];
       const crLines: { acc: string; dr: number; cr: number; desc?: string }[] = [];
       const plLines: { acc: string; dr: number; cr: number; desc?: string }[] = [];
@@ -122,20 +122,20 @@ sales.post('/sales-invoices', requireCan('customers', 'trans'), async (req: Auth
       await c.query(
         `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
          values ($1,'cust',$2,$3,$4,'Sales Invoice',$5,$6,0,$7)`,
-        [req.companyId, cust.code, p.date, id, 'Sales Invoice' + (p.ref ? ' — ' + p.ref : ''), tot, jid],
+        [req.companyId, cust.code, p.date, id, 'Sales Invoice' + (p.ref ? ' â€” ' + p.ref : ''), tot, jid],
       );
       // stock rows (postSaleToLedger 5463)
       for (const l of resolved.filter((x) => x.type === 'inv')) {
         await c.query('insert into stock_moves (company_id, sku, move_date, ref, description, qty_out) values ($1,$2,$3,$4,$5,$6)',
           [req.companyId, l.sku, p.date, id, 'Sale', l.qty]);
       }
-      await logEv(req.user!.id, req.user!.username, 'Sales invoice created', `${id} · ${cust.name}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Sales invoice created', `${id} Â· ${cust.name}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
 });
 
-// ── Credit Notes (legacy CCN form; reverse of SI) ──
+// â”€â”€ Credit Notes (legacy CCN form; reverse of SI) â”€â”€
 
 const cnSchema = z.object({
   customer: z.string().trim(),
@@ -168,7 +168,7 @@ sales.post('/credit-notes', requireCan('customers', 'trans'), async (req: Authed
       if (!p.date) throw new ApiError(400, 'Enter the credit note date.');
       if (!(p.qty > 0)) throw new ApiError(400, 'Every line needs a quantity above zero.');
       if (!(p.price >= 0)) throw new ApiError(400, 'Prices cannot be negative.');
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
       const ex = r2(p.qty * p.price);
       const vatAmt = p.vat === 'Standard 15%' ? r2(ex * 0.15) : 0;
@@ -193,15 +193,15 @@ sales.post('/credit-notes', requireCan('customers', 'trans'), async (req: Authed
       await c.query(
         `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
          values ($1,'cust',$2,$3,$4,'Credit Note',$5,0,$6,$7)`,
-        [req.companyId, cust.code, p.date, id, 'Credit Note — ' + p.orig, tot, jid],
+        [req.companyId, cust.code, p.date, id, 'Credit Note â€” ' + p.orig, tot, jid],
       );
-      await logEv(req.user!.id, req.user!.username, 'Credit note created', `${id} · ${cust.code} · ${p.orig}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Credit note created', `${id} Â· ${cust.code} Â· ${p.orig}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
 });
 
-// ── Receipts (legacy cust-rcpt; real posting: Dr bank, Cr AR) ──
+// â”€â”€ Receipts (legacy cust-rcpt; real posting: Dr bank, Cr AR) â”€â”€
 
 const rcptSchema = z.object({
   customer: z.string().trim(),
@@ -210,13 +210,27 @@ const rcptSchema = z.object({
   method: z.enum(['EFT', 'Cash', 'Card', 'Cheque']).optional().default('EFT'),
   amount: z.number(),
   bankRef: z.string().trim().max(60).optional().default(''),
+  alloc: z.array(z.object({ inv: z.string(), amt: z.number() })).optional().default([]),
+});
+
+// legacy cust-rcpt "Allocate to open invoices" (1503): posted SI docs with outstanding per receipt.alloc
+sales.get('/open-invoices', requireCan('customers', 'trans'), async (req: AuthedReq, res, next) => {
+  try {
+    res.json((await q(
+      `select s.id as inv, to_char(s.invoice_date, 'YYYY-MM-DD') as date,
+              (s.total - coalesce((select sum((e->>'amt')::float) from receipts r, jsonb_array_elements(r.alloc) e
+                     where r.company_id = s.company_id and e->>'inv' = s.id), 0)::float) as outstanding
+         from sales_invoices s
+        where s.company_id = $1 and s.customer_code = $2
+        order by s.invoice_date desc`, [req.companyId, req.query.cust])).rows);
+  } catch (e) { next(e); }
 });
 
 sales.get('/receipts', requireCan('customers', 'enq'), async (req: AuthedReq, res, next) => {
   try {
     res.json((await q(
       `select id, customer_code as "cust", c.name as "custName", receipt_date as "date",
-              bank_account as bank, method, amount::float, bank_ref as "bankRef"
+              bank_account as bank, method, amount::float, bank_ref as "bankRef", coalesce(alloc, '[]'::jsonb) as alloc
          from receipts r join customers c on c.company_id = r.company_id and c.code = r.customer_code
         where r.company_id = $1 order by r.receipt_date desc, r.id desc`, [req.companyId])).rows);
   } catch (e) { next(e); }
@@ -232,14 +246,25 @@ sales.post('/receipts', requireCan('customers', 'trans'), async (req: AuthedReq,
       if (!p.date) throw new ApiError(400, 'Enter the receipt date.');
       const bank = (await c.query('select code, name from accounts where company_id = $1 and code = $2', [req.companyId, p.bank])).rows[0];
       if (!bank) throw new ApiError(400, 'Select the bank account to deposit to.');
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
+      // legacy alloc grid (1503) — over-allocation is blocked (new guard; legacy only coloured it red)
+      let tot = 0;
+      const alloc: { inv: string; amt: number }[] = [];
+      for (const a of p.alloc) {
+        if (!(a.amt > 0)) continue;
+        const ok = (await c.query(`select 1 as x from sales_invoices where company_id = $1 and id = $2 and customer_code = $3`, [req.companyId, a.inv, cust.code])).rows.length;
+        if (!ok) throw new ApiError(400, `${a.inv} is not an open invoice for this customer.`);
+        alloc.push({ inv: a.inv, amt: r2(a.amt) });
+        tot = r2(tot + r2(a.amt));
+      }
+      if (tot > r2(p.amount)) throw new ApiError(400, 'The allocated amounts cannot be more than the amount received.');
       const id = await nextDocRef(c, req.companyId!, 'receipts', `RCP-${p.date.slice(0, 4)}`, 24);
       const fyId = await fyIdFor(c, req.companyId!, p.date);
       await c.query(
-        `insert into receipts (company_id, id, fy_id, customer_code, receipt_date, bank_account, method, amount, bank_ref)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [req.companyId, id, fyId, cust.code, p.date, bank.code, p.method, r2(p.amount), p.bankRef || null],
+        `insert into receipts (company_id, id, fy_id, customer_code, receipt_date, bank_account, method, amount, bank_ref, alloc)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+        [req.companyId, id, fyId, cust.code, p.date, bank.code, p.method, r2(p.amount), p.bankRef || null, JSON.stringify(alloc)],
       );
       const jid = await postJournal(c, {
         companyId: req.companyId!, fyId, date: p.date, ref: id,
@@ -249,15 +274,15 @@ sales.post('/receipts', requireCan('customers', 'trans'), async (req: AuthedReq,
       await c.query(
         `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
          values ($1,'cust',$2,$3,$4,'Receipt',$5,0,$6,$7)`,
-        [req.companyId, cust.code, p.date, id, 'Receipt — ' + p.method, r2(p.amount), jid],
+        [req.companyId, cust.code, p.date, id, 'Receipt â€” ' + p.method, r2(p.amount), jid],
       );
-      await logEv(req.user!.id, req.user!.username, 'Receipt posted', `${id} · ${cust.code} · ${p.method}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Receipt posted', `${id} Â· ${cust.code} Â· ${p.method}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
 });
 
-// ── Customer Journals (legacy postSubJnl 2047–2059, persisted) ──
+// â”€â”€ Customer Journals (legacy postSubJnl 2047â€“2059, persisted) â”€â”€
 
 export const subJnlSchema = z.object({
   party: z.string().trim(),
@@ -277,9 +302,9 @@ export async function postSubJournal(
   if (!(p.amount > 0)) throw new ApiError(400, 'Enter an amount and a narration before posting.');
   const contra = (await c.query('select code from accounts where company_id = $1 and code = $2', [req.companyId, p.contra])).rows[0];
   if (!contra) throw new ApiError(400, 'Choose the contra account.');
-  const pe = await checkPostingDate(c, req.companyId!, p.date);
+  const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
   if (pe) throw new ApiError(400, pe);
-  // subJnlLines (2032–2038): cust Debit on inc; supplier Debit on dec
+  // subJnlLines (2032â€“2038): cust Debit on inc; supplier Debit on dec
   const ctlDebit = kind === 'cust' ? p.type === 'inc' : p.type === 'dec';
   const ctl = kind === 'cust' ? '6100' : '9000';
   const amt = r2(p.amount);
@@ -294,7 +319,7 @@ export async function postSubJournal(
       ? [{ acc: ctl, dr: amt, cr: 0, desc: party.name }, { acc: contra.code, dr: 0, cr: amt, desc: p.narration }]
       : [{ acc: ctl, dr: 0, cr: amt, desc: party.name }, { acc: contra.code, dr: amt, cr: 0, desc: p.narration }],
   });
-  // ctlDebit = balance up on the ledger (customer owed↑ / supplier owed↓)
+  // ctlDebit = balance up on the ledger (customer owedâ†‘ / supplier owedâ†“)
   await c.query(
     `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -302,7 +327,7 @@ export async function postSubJournal(
       ctlDebit ? amt : 0, ctlDebit ? 0 : amt, jid],
   );
   await logEv(req.user!.id, req.user!.username, kind === 'cust' ? 'Customer journal posted' : 'Supplier journal posted',
-    `${ref} · ${party.code} · ${p.type === 'inc' ? 'Debit' : 'Credit'} to control`, req.companyId);
+    `${ref} Â· ${party.code} Â· ${p.type === 'inc' ? 'Debit' : 'Credit'} to control`, req.companyId);
   return ref;
 }
 

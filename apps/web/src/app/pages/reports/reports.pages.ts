@@ -165,6 +165,19 @@ const dashR = (v: number): VCell => (v ? { v: fmtR(v), r: true } : { v: '—', r
       </table></div>
       @if (tab() === 'tb') { <div style="font-size:12px;color:var(--txm);margin-top:10px">Prepared by Numera · {{fmtD(todayIso(), 1)}} · Accrual basis (IFRS for SMEs)</div> }
     }
+    @if (tab() === 'tax') {
+      @if (vt(); as v) {
+        <div class="notice"><i class="ti ti-info-circle"></i> Corporate tax rate 27% per s22(1) Income Tax Act, effective 1 April 2022. SBC rates under s12E may apply if qualifying.</div>
+        <div class="card" style="padding:0;overflow-x:auto"><table>
+          <thead><tr>@for (c of v.cols; track $index) { <th [class.tr]="c.r">{{c.h}}</th> }</tr></thead>
+          <tbody>
+            @for (row of rowsShown(); track $index) {
+              <tr [class]="row.cls"><td [class.tr]="row.cells?.[0]?.r">{{row.cells?.[0]?.v}}</td><td [class.tr]="true">{{row.cells?.[1]?.v}}</td></tr>
+            }
+          </tbody>
+        </table></div>
+      }
+    }
   }
   `,
 })
@@ -207,6 +220,7 @@ export class ReportsComponent {
       else if (t === 'bud' || t === 'bva') await this.loadBud();
       else if (t === 'assets' || t === 'dep') this.setAssets(await this.api.get<any[]>('/reports/assets?month=' + this.depMonth));
       else if (t === 'stk') this.rStk(await this.api.get<any[]>('/reports/stk'));
+      else if (t === 'tax') this.rTax();
       else this.rOpsLoad();
       
     } catch (e) { this.err.set((e as ApiError).message); }
@@ -214,6 +228,23 @@ export class ReportsComponent {
 
   rerender = () => { this.rOps(); };
   periods = () => this.data;
+
+  // legacy rpt-tax panel (1411) was a static demo sheet — ported static (same figures), demo data only
+  private rTax = (): void => {
+    this.vt.set({
+      cols: [{ h: 'Corporate Tax Computation — FY 2024/25' }, { h: '', r: true }],
+      rows: [
+        { cls: 'tt', cells: [{ v: 'Accounting Profit Before Tax' }, { v: 'R 314,400.00' }] },
+        { cells: [{ v: '+ Accounting depreciation' }, { v: '+ R 18,600.00' }] },
+        { cells: [{ v: '− SARS wear & tear s11(e)' }, { v: '− R 21,000.00' }] },
+        { cls: 'tt', cells: [{ v: 'Taxable Income' }, { v: 'R 312,000.00' }] },
+        { cells: [{ v: 'Corporate Tax @ 27%' }, { v: 'R 84,240.00' }] },
+        { cells: [{ v: 'Less: Provisional Tax paid (IRP6)' }, { v: '− R 40,000.00' }] },
+        { cls: 'tg', cells: [{ v: 'Tax Balance Payable' }, { v: 'R 44,240.00' }] },
+      ],
+    });
+    this.cdr.detectChanges();
+  };
 
   async loadMeter() {
     try {

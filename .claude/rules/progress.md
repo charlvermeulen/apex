@@ -24,8 +24,31 @@ Plan of record: `C:\Users\James\.claude\plans\start-converting-the-app-robust-le
 | 7 | reports/budgets/exports + closing journal + FY totals recompute | ✅ done on `batch-7/reports-budgets-exports` (2026-11-26) |
 | 8 | dashboard KPIs/ratios + customer statements + statement run + outbox + PAYE/taxcal + GL journal importers | ✅ done on `batch-8/statements-paye-taxcal` (2026-11-27) |
 | 9 | Banking module (accounts/reconciliation/transactions + cashbook batches `cx`, deferred from batch 2) + remaining customers/suppliers rep tabs (listing/registers/age analysis/control recs) | ✅ done on `batch-9/banking-cashbook` (2026-11-30) |
-| 10 (planned) | Notifications wiring (poNotifyRequestor + svcNotify through the batch-8 outbox/mailer) + Tax Computation report tab (still ready:false) + posting-blocked activity-log rows + leftover batch-2 deviations (receipt allocation, period-filtered sub-journal lists, sitypes rename) | pending |
+| 10 | Notifications (poNotifyRequestor + svcNotify through the mailer/outbox) + Tax Computation report + posting-blocked activity-log rows + batch-2 leftovers (receipt allocation, period-filtered sub-journals, sitypes edit) | ✅ done on `batch-10/notifications-taxcomp` (2026-11-30) |
 | after | legacy localStorage backfill importer (no oracle — needs own design, plan §7 open option); then update `main` on GitHub (setup.md: only when the whole conversion is done) | deferred |
+
+## Batch 10 — done (2026-11-30)
+
+Branch `batch-10/notifications-taxcomp`. Migration `018_batch10_notifications.sql` (`purchase_orders.n_rel date`; `receipts.alloc` jsonb). **Testing was API-smoke-only this session (per user instruction — Playwright browser pass skipped)**: build gates green (tsc api+web; ng build 930.75 kB, budget 950) + a ~25-check Node API smoke script (deleted before commit). Demo DB wiped to clean seed after.
+
+### What landed
+- **Posting-blocked log (legacy 2797)**: `checkPostingDate(c, companyId, iso, user?)` now logs `logEv('Posting blocked', iso + ' — ' + err.slice(0,80))` on every rejection — logEv runs on the pool so the row survives the caller's rollback. All 20 call sites across 7 route files now pass `req.user` (script-side balanced-paren rewrite).
+- **PO released notification (poNotifyRequestor 5822)**: approve now emails the requestor (employee email via join, `sendAndLog` → outbox row + logEv 'PO released notification'), sets `n_rel = current_date` (sent once), skip conditions verbatim ('no requestor…', 'X has no email address', mailto-mode skip with the curly-quote string). Runs AFTER the tx commits (pool reads can't see uncommitted status — that bug surfaced in the smoke). Route returns `{ok, note}`; the web approve button toasts the note verbatim-like ('Requestor Lerato Dlamini notified (simulated).').
+- **Service notifications (svcNotify 5667 + svcNotifyCheck 5679)**: on call create/update AND WO create/update completion, `svcNotifyCheck` emails the customer's `svc_email` once on first save (`n_created`) and once on Completed (`n_done`) — skip/log/toast strings verbatim; mailto skipped; failure logged 'Service notification failed'. Handlers now await it after the tx and return `notify: string[]`; web calls/WO save toasts each note. Internal try/catch — notifications never fail the save.
+- **Tax Computation** (`/reports/tax`, ready flag flipped): static verbatim port of the legacy rpt-tax panel (1411) — s22(1) notice + the static demo rows (PBT 314 400 → tax 84 240 → payable 44 240), like batch 8's PAYE/taxcal.
+- **sitypes edit** (legacy saveNIT 5402/5408): PATCH `/sitypes/:code` with verbatim validations ('Enter a name.', 'The price cannot be negative.', dup 409 → 'An item type with this name already exists.', 'Choose the income account.'), logEv 'Item type updated'. Web: Edit button prefills the form (title 'Edit NI-xxx', Save Changes), shared toast 'Item type saved.' for add AND edit (legacy verbatim).
+- **Receipt allocation** (legacy cust-rcpt 1503 + calcAlloc 2000): `receipts.alloc` jsonb; GET `/open-invoices?cust=` (posted SI docs, outstanding = total − Σ allocs jsonb unwind); POST `/receipts` accepts `alloc: [{inv, amt}]` (skips zero entries, per-invoice customer-match 400, over-allocation 400 'The allocated amounts cannot be more than the amount received.'); web receipt form shows the "Allocate to open invoices" grid + Unallocated amount cell with the legacy color rule (red when negative, green when exactly allocated). Bookkeeping mark only — journal/party_ledger unchanged (same shape as batch-9 bank-matching).
+- **Period-filtered sub-journal lists**: Customer/Supplier "This Period" cards get a month select (months derived from the list, newest first, defaults to latest with rows; legacy never implemented the filter — client-side only, no API change).
+
+### Validated (API smoke only — no browser pass this session, per user direction)
+- sitypes: edit round-trip + dup 409 + negative price 400. PO: approve note 'Requestor Lerato Dlamini notified (simulated).' + outbox row. Allocation: SI outstanding 1380 exact, receipt 650/500 reduces outstanding, over-allocation 400, unknown invoice 400, wrong-customer invoice 400. svcNotify: skip verbatim ('no Service Email for CUST-001.') on save AND completion; after setting svc_email → 'Service notification simulated to smtp-check@example.com.' + outbox row. Posting-blocked: journal dated 2025-10-20 → verbatim closed-VAT 400 + `activity_log` row 'Posting blocked'.
+- Skipped (no oracle / trivial): relay-mode sends, mailto skip (mode simulate), n_created DB flag (endpoint doesn't expose it — skip path proven means the flag path is the same code).
+
+### Deviations / notes
+- Tax Computation stays a static demo sheet (legacy had no computation) — same call as batch 8's PAYE/taxcal.
+- PO/svc notifications DO write outbox rows (batch-8 capability; legacy wrote none, outbox was statements-only) — extra visibility, noted for the write-up.
+- Over-allocation is a new hard guard (legacy only coloured the unallocated cell red and posted anyway).
+- "This Period" is a calendar-month filter defined client-side — legacy never implemented it; demo seed shows its latest journal month (2025-03) which keeps the demo card populated.
 
 ## Batch 9 — done (2026-11-30)
 

@@ -316,6 +316,26 @@ parties.post('/sitypes', requireCan('settings', 'sitypes'), async (req: AuthedRe
   } catch (e) { next(e); }
 });
 
+// legacy saveNIT edit path (5402/5408): rename/reprice/regl/revat, validations verbatim
+parties.patch('/sitypes/:code', requireCan('settings', 'sitypes'), async (req: AuthedReq, res, next) => {
+  try {
+    const p = nitSchema.parse(req.body);
+    await withTx(async (c) => {
+      const cur = (await c.query('select code from sales_item_types where company_id = $1 and code = $2', [req.companyId, req.params.code])).rows[0];
+      if (!cur) throw new ApiError(404, 'Sales item type not found.');
+      if (p.name.length < 2) throw new ApiError(400, 'Enter a name.');
+      if (!(p.price >= 0)) throw new ApiError(400, 'The price cannot be negative.');
+      const dup = (await c.query('select code from sales_item_types where company_id = $1 and lower(btrim(name)) = lower(btrim($2)) and code <> $3', [req.companyId, p.name, cur.code])).rows[0];
+      if (dup) throw new ApiError(409, 'An item type with this name already exists.');
+      const a = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, p.gl])).rows.length;
+      if (!a) throw new ApiError(400, 'Choose the income account.');
+      await c.query('update sales_item_types set name = $3, price = $4, gl = $5, vat = $6 where company_id = $1 and code = $2', [req.companyId, cur.code, p.name, p.price, p.gl, p.vat]);
+      await logEv(req.user!.id, req.user!.username, 'Sales item type updated', `${cur.code} · ${p.name}`, req.companyId);
+      res.json({ ok: true });
+    });
+  } catch (e) { next(e); }
+});
+
 parties.delete('/sitypes/:code', requireCan('settings', 'sitypes'), async (req: AuthedReq, res, next) => {
   try {
     await q('update sales_item_types set active = false where company_id = $1 and code = $2', [req.companyId, req.params.code]);

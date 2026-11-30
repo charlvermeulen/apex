@@ -1,4 +1,4 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan, requireCanEither } from '../middleware.js';
@@ -7,7 +7,7 @@ import { nextDocRef, withTx } from '../posting.js';
 export const inventory = Router();
 inventory.use(requireAuth);
 
-// ── Stock Categories (legacy CATS CRUD 4745–4789) ──
+// â”€â”€ Stock Categories (legacy CATS CRUD 4745â€“4789) â”€â”€
 
 const catSchema = z.object({
   name: z.string().trim(),
@@ -30,7 +30,7 @@ inventory.post('/inv/categories', requireCan('inventory', 'maint'), async (req: 
   try {
     const p = catSchema.parse(req.body);
     await withTx(async (c) => {
-      // saveCat exact strings (4775–4787)
+      // saveCat exact strings (4775â€“4787)
       if (p.name.length < 2 || p.name.length > 40) throw new ApiError(400, 'The category name must be 2 to 40 characters.');
       const dup = (await c.query('select 1 as x from stock_categories where company_id = $1 and lower(btrim(name)) = lower(btrim($2))', [req.companyId, p.name])).rows.length;
       if (dup) throw new ApiError(409, `A category called "${p.name}" already exists.`);
@@ -54,7 +54,7 @@ inventory.post('/inv/categories', requireCan('inventory', 'maint'), async (req: 
       const code = 'CAT-' + String(seq + 1).padStart(2, '0');
       await c.query('insert into stock_categories (company_id, code, name, gl, cos, sales, active) values ($1,$2,$3,$4,$5,$6,$7)',
         [req.companyId, code, p.name, p.gl, p.cos, p.sales, p.active]);
-      await logEv(req.user!.id, req.user!.username, 'Inventory category added', `${code} — ${p.name}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Inventory category added', `${code} â€” ${p.name}`, req.companyId);
       res.status(201).json({ code });
     });
   } catch (e) { next(e); }
@@ -81,7 +81,7 @@ inventory.patch('/inv/categories/:code', requireCan('inventory', 'maint'), async
       }
       await c.query('update stock_categories set name = $3, gl = $4, cos = $5, sales = $6, active = $7 where company_id = $1 and code = $2',
         [req.companyId, cur.code, p.name, p.gl, p.cos, p.sales, p.active]);
-      await logEv(req.user!.id, req.user!.username, 'Inventory category updated', `${cur.code} — ${p.name}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Inventory category updated', `${cur.code} â€” ${p.name}`, req.companyId);
       res.json({ code: cur.code });
     });
   } catch (e) { next(e); }
@@ -97,7 +97,7 @@ inventory.delete('/inv/categories/:code', requireCan('inventory', 'maint'), asyn
   } catch (e) { next(e); }
 });
 
-// ── Stock Items (legacy STKX/applyStkX 5837–5853) ──
+// â”€â”€ Stock Items (legacy STKX/applyStkX 5837â€“5853) â”€â”€
 
 const itemSchema = z.object({
   name: z.string().trim(),
@@ -137,7 +137,7 @@ inventory.post('/inv/items', requireCan('inventory', 'maint'), async (req: Authe
       const E = (msg: string) => new ApiError(400, msg);
       if (p.name.length < 2) throw E('Enter the item name.');
       if (!p.sku) throw E('Enter the SKU / item code.');
-      if (p.sku.includes('—') || p.name.includes('—')) throw E('The name and SKU cannot contain the “—” character.');
+      if (p.sku.includes('â€”') || p.name.includes('â€”')) throw E('The name and SKU cannot contain the â€œâ€”â€ character.');
       const dupSku = (await c.query('select 1 as x from stock_items where company_id = $1 and upper(btrim(sku)) = upper(btrim($2))', [req.companyId, p.sku])).rows.length;
       if (dupSku) throw E(`The SKU ${p.sku} already exists.`);
       const cat = (await c.query('select code from stock_categories where company_id = $1 and code = $2 and active', [req.companyId, p.cat])).rows[0];
@@ -151,13 +151,13 @@ inventory.post('/inv/items', requireCan('inventory', 'maint'), async (req: Authe
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
         [req.companyId, sku, p.name, cat.code, p.unit, p.cost, p.sell, p.open, p.sup || null, p.reo, p.roq, p.bin || null, p.bar || null, p.notes || null, p.vat],
       );
-      await logEv(req.user!.id, req.user!.username, 'Inventory item added', `${sku} — ${p.name}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Inventory item added', `${sku} â€” ${p.name}`, req.companyId);
       res.status(201).json({ sku });
     });
   } catch (e) { next(e); }
 });
 
-// stock card (renderStk port 2079–2088)
+// stock card (renderStk port 2079â€“2088)
 inventory.get('/inv/items/:sku/card', requireCan('inventory', 'enq'), async (req: AuthedReq, res, next) => {
   try {
     const item = (await q(
@@ -198,7 +198,7 @@ inventory.get('/inv/valuation', requireCan('inventory', 'enq'), async (req: Auth
   } catch (e) { next(e); }
 });
 
-// ── Part Requests & Returns (legacy pq 5148–5177, pr 5178–5192) — feeds glWip (5518) ──
+// â”€â”€ Part Requests & Returns (legacy pq 5148â€“5177, pr 5178â€“5192) â€” feeds glWip (5518) â”€â”€
 
 import { checkPostingDate, fmtD, postJournal, r2, type Client as TxClient } from '../posting.js';
 
@@ -261,37 +261,37 @@ inventory.post('/parts/requests', requireCan('inventory', 'trans'), async (req: 
         `insert into part_requests (company_id, code, request_date, sku, qty, by_code, wo_code, notes)
          values ($1,$2,$3,$4,$5,nullif($6,''),nullif($7,''),nullif($8,''))`,
         [req.companyId, code, o.date, o.sku, o.qty, o.by, o.wo, o.notes.trim()]);
-      await logEv(req.user!.id, req.user!.username, 'Part request created', `${code} · ${o.sku} × ${o.qty}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Part request created', `${code} Â· ${o.sku} Ã— ${o.qty}`, req.companyId);
       res.status(201).json({ code });
     });
   } catch (e) { next(e); }
 });
 
-// pqIssue (5164–5169): sets Issued + materialises the WIP / direct-issue journal (glWip 5521–5526)
+// pqIssue (5164â€“5169): sets Issued + materialises the WIP / direct-issue journal (glWip 5521â€“5526)
 inventory.post('/parts/requests/:code/issue', requireCan('inventory', 'trans'), async (req: AuthedReq, res, next) => {
   try {
     await withTx(async (c) => {
       const r = (await c.query(`select p.code, p.sku, p.qty::float, p.wo_code as wo, p.status from part_requests p where p.company_id = $1 and p.code = $2`, [req.companyId, req.params.code])).rows[0];
       if (!r || r.status !== 'Requested') throw new ApiError(404, 'Part request not found (or already issued).');
       const avail = await pqAvailQty(c, req.companyId!, r.sku);
-      if (r.qty > avail) throw new ApiError(400, `Only ${avail} available — cannot issue ${r.qty}.`);
+      if (r.qty > avail) throw new ApiError(400, `Only ${avail} available â€” cannot issue ${r.qty}.`);
       const t0 = todayISO();
-      const pe = await checkPostingDate(c, req.companyId!, t0);
+      const pe = await checkPostingDate(c, req.companyId!, t0, req.user);
       if (pe) throw new ApiError(400, pe);
       const cost = (await c.query('select cost::float from stock_items where company_id = $1 and sku = $2', [req.companyId, r.sku])).rows[0]?.cost || 0;
       await c.query(`update part_requests set status = 'Issued', issued = $3, cost = $4 where company_id = $1 and code = $2`, [req.companyId, r.code, t0, cost]);
-      // journal: direct issue → cos/inv, WO → WIP/inv (desc 5524)
+      // journal: direct issue â†’ cos/inv, WO â†’ WIP/inv (desc 5524)
       const cat = (await c.query(
         `select coalesce(sc.gl,'6200') as inv, coalesce(sc.cos,'2000') as cos
            from stock_items i left join stock_categories sc on sc.company_id = i.company_id and sc.code = i.cat_code
           where i.company_id = $1 and i.sku = $2`, [req.companyId, r.sku])).rows[0];
-      const desc = `${r.wo || 'Direct issue'} · ${r.sku}`;
+      const desc = `${r.wo || 'Direct issue'} Â· ${r.sku}`;
       const v = r2(r.qty * cost);
       if (v) {
         const fyId = await fyIdFor(c, req.companyId!, t0);
         if (r.wo) {
           const wip = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, WIP_ACC])).rows[0];
-          if (!wip) throw new ApiError(400, `Account ${WIP_ACC} (Work in Progress) is missing. Add it under Settings ▸ Chart of Accounts.`);
+          if (!wip) throw new ApiError(400, `Account ${WIP_ACC} (Work in Progress) is missing. Add it under Settings â–¸ Chart of Accounts.`);
           await postJournal(c, { companyId: req.companyId!, fyId, date: t0, ref: r.code, src: 'Parts issued to WIP', srcType: 'part_request', srcId: r.code, desc, userId: req.user!.id,
             lines: [{ acc: WIP_ACC, dr: v, cr: 0 }, { acc: cat.inv, dr: 0, cr: v }] });
         } else {
@@ -334,10 +334,10 @@ inventory.get('/parts/returns', requireCanEither(['inventory', 'trans'], ['repor
   } catch (e) { next(e); }
 });
 
-// savePR (5185–5192) + glWip return journals (5522–5528)
+// savePR (5185â€“5192) + glWip return journals (5522â€“5528)
 inventory.post('/parts/returns', requireCan('inventory', 'trans'), async (req: AuthedReq, res, next) => {
   try {
-    const o = z.object({ req: z.string(), qty: z.number(), cond: z.enum(['Good — back to stock', 'Damaged — not restocked']), reason: z.string(), date: z.string() }).parse(req.body);
+    const o = z.object({ req: z.string(), qty: z.number(), cond: z.enum(['Good â€” back to stock', 'Damaged â€” not restocked']), reason: z.string(), date: z.string() }).parse(req.body);
     await withTx(async (c) => {
       const r = (await c.query(`select code, sku, qty::float, issued, wo_code as wo, status, cost::float from part_requests where company_id = $1 and code = $2`, [req.companyId, o.req])).rows[0];
       if (!r || r.status !== 'Issued') throw new ApiError(400, 'Select the issued part request.');
@@ -353,14 +353,14 @@ inventory.post('/parts/returns', requireCan('inventory', 'trans'), async (req: A
         `insert into part_returns (company_id, code, pr_code, sku, qty, cond, reason, return_date)
          values ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [req.companyId, code, r.code, r.sku, o.qty, o.cond, o.reason.trim(), o.date]);
-      // return journal: out of COS when direct-issued or call already completed at cd; back out of WIP otherwise (glWip 5522–5528)
+      // return journal: out of COS when direct-issued or call already completed at cd; back out of WIP otherwise (glWip 5522â€“5528)
       const a = r2(o.qty * (r.cost || 0));
       if (a) {
         const cat = (await c.query(
           `select coalesce(sc.gl,'6200') as inv, coalesce(sc.cos,'2000') as cos
              from stock_items i left join stock_categories sc on sc.company_id = i.company_id and sc.code = i.cat_code
             where i.company_id = $1 and i.sku = $2`, [req.companyId, r.sku])).rows[0];
-        let toCos = !r.wo; // glWip 5525: no WO → return hits cos
+        let toCos = !r.wo; // glWip 5525: no WO â†’ return hits cos
         if (r.wo) {
           const call = (await c.query(
             `select c.status, c.completed from work_orders w join service_calls c on c.company_id = w.company_id and c.code = w.call_code
@@ -372,7 +372,7 @@ inventory.post('/parts/returns', requireCan('inventory', 'trans'), async (req: A
         }
         const fyId = await fyIdFor(c, req.companyId!, o.date);
         await postJournal(c, { companyId: req.companyId!, fyId, date: o.date, ref: code, src: 'Part return', srcType: 'part_return', srcId: code,
-          desc: `${r.wo || 'Direct issue'} · ${r.sku}`, userId: req.user!.id,
+          desc: `${r.wo || 'Direct issue'} Â· ${r.sku}`, userId: req.user!.id,
           lines: [{ acc: cat.inv, dr: a, cr: 0 }, { acc: toCos ? cat.cos : WIP_ACC, dr: 0, cr: a }] });
       }
       await logEv(req.user!.id, req.user!.username, 'Part returned', `${code} against ${r.code}`, req.companyId);

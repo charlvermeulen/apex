@@ -172,10 +172,14 @@ export class SupAddComponent {
     <div class="btn-grp"><button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-book"></i> Post Journal</button>
       <button class="btn btn-s" (click)="reset()">Cancel</button></div>
   </div>
-  <div class="card"><div class="card-title">Supplier Journals — This Period</div>
+  <div class="card"><div class="card-title" style="display:flex;align-items:center;gap:10px">Supplier Journals — This Period
+    <select [(ngModel)]="per" (ngModelChange)="cd()" style="margin-left:auto;font-size:12px;width:auto">
+      @for (m of months(); track m) { <option [value]="m">{{m}}</option> }
+      @empty { <option value=""></option> }
+    </select></div>
     <table><thead><tr><th>Date</th><th>Ref</th><th>Supplier</th><th>Narration</th><th>Type</th><th class="tr">Amount</th></tr></thead>
     <tbody>
-      @for (j of list(); track j.ref) {
+      @for (j of view(); track j.ref) {
         <tr><td>{{dayMon(j.date)}}</td><td>{{j.ref}}</td><td>{{j.supName}}</td><td>{{j.description}}</td><td>{{j.type}}</td><td class="tr">{{fmtR(j.amount)}}</td></tr>
       } @empty { <tr><td colspan="6" style="color:var(--txm)">No journals posted this period.</td></tr> }
     </tbody></table></div>`,
@@ -189,6 +193,9 @@ export class SupJnlComponent {
   sups = signal<{ code: string; name: string }[]>([]);
   accs = signal<{ code: string; name: string }[]>([]);
   list = signal<{ ref: string; date: string; supName: string; description: string; type: string; amount: number }[]>([]);
+  per = ''; // This Period = a journal month (legacy never implemented the filter — latest month first)
+  months = () => [...new Set(this.list().map((j) => (j.date || '').slice(0, 7)))].filter(Boolean).sort().reverse();
+  view = () => (this.per ? this.list().filter((j) => (j.date || '').slice(0, 7) === this.per) : this.list());
   busy = signal(false); err = signal('');
   f = { party: '', date: todayIso(), type: 'inc', amount: 0, contra: '', narration: '' };
 
@@ -199,7 +206,7 @@ export class SupJnlComponent {
       this.api.get<{ code: string; name: string }[]>('/gl/accounts'),
       this.api.get<{ ref: string; date: string; supName: string; description: string; type: string; amount: number }[]>('/sup-journals').catch(() => []),
     ]);
-    this.sups.set(s); this.accs.set(a); this.list.set(l); this.cdr.detectChanges();
+    this.sups.set(s); this.accs.set(a); this.list.set(l); this.per = this.months()[0] || ''; this.cdr.detectChanges();
   }
   contraLabel = () => { const a = this.accs().find((x) => x.code === this.f.contra); return a ? a.code + ' — ' + a.name : ''; };
   cd() { this.cdr.detectChanges(); }

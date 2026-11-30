@@ -226,7 +226,7 @@ export class CustCnComponent {
   <div class="card">
     <div class="card-title">Capture Customer Receipt</div>
     <div class="fr">
-      <div class="fg"><label>Customer *</label><select [(ngModel)]="f.customer">
+      <div class="fg"><label>Customer *</label><select [(ngModel)]="f.customer" (ngModelChange)="pickCust()">
         <option value="">— Select —</option>
         @for (c of custs(); track c.code) { <option [value]="c.code">{{c.name}}</option> }</select></div>
       <div class="fg"><label>Receipt #</label><input value="Auto" disabled></div></div>
@@ -238,18 +238,35 @@ export class CustCnComponent {
       <div class="fg"><label>Method</label><select [(ngModel)]="f.method">
         <option>EFT</option><option>Cash</option><option>Card</option><option>Cheque</option></select></div></div>
     <div class="fr">
-      <div class="fg"><label>Amount Received (ZAR) *</label><input type="number" min="0" step="0.01" [(ngModel)]="f.amount"></div>
+      <div class="fg"><label>Amount Received (ZAR) *</label><input type="number" min="0" step="0.01" [(ngModel)]="f.amount" (ngModelChange)="cd()"></div>
       <div class="fg"><label>Bank Reference</label><input [(ngModel)]="f.bankRef" maxlength="60" placeholder="Reference on bank statement"></div></div>
+    @if (f.customer) {
+      <hr>
+      <div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:10px">Allocate to open invoices</div>
+      <table><thead><tr><th>Invoice</th><th>Date</th><th class="tr">Outstanding</th><th class="tr" style="width:160px">Allocate</th></tr></thead>
+      <tbody>
+        @for (inv of openInv(); track inv.inv) {
+          <tr><td>{{inv.inv}}</td><td>{{dayMon(inv.date)}}</td><td class="tr">{{fmtR(inv.outstanding)}}</td>
+            <td><input type="number" class="tr" [value]="alloc()[inv.inv] || ''" (input)="setAlloc(inv.inv, $any($event.target).value)" placeholder="0.00"></td></tr>
+        } @empty { <tr><td colspan="4" style="color:var(--txm)">No open invoices for this customer.</td></tr> }
+        <tr class="tt"><td colspan="3">Unallocated amount</td><td class="tr" [style.color]="unalloc() < 0 ? 'var(--dn)' : (unalloc() === 0 && num(f.amount) > 0 ? 'var(--ok)' : '')">{{fmtR(unalloc())}}</td></tr>
+      </tbody></table>
+    }
     <div class="form-err" [style.display]="err() ? 'block' : 'none'">{{err()}}</div>
     <div class="btn-grp"><button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-cash"></i> Post Receipt</button></div>
   </div>`,
 })
+// Receipt allocation (legacy cust-rcpt 1503 + calcAlloc 2000) — a bookkeeping mark stored on
+// the receipt; the GL/journal and party_ledger postings are unchanged.
 export class CustRcptComponent {
+  fmtR = fmtR; dayMon = dayMon; num = (v: unknown): number => Number(v);
   private api = inject(ApiService);
   private toast = inject(ToastService);
   private cdr = inject(ChangeDetectorRef);
   custs = signal<{ code: string; name: string }[]>([]);
   banks = signal<{ code: string; name: string }[]>([]);
+  openInv = signal<{ inv: string; date: string; outstanding: number }[]>([]);
+  alloc = signal<Record<string, number>>({});
   busy = signal(false); err = signal('');
   f = { customer: '', date: todayIso(), bank: '', method: 'EFT', amount: 0, bankRef: '' };
 
@@ -263,12 +280,23 @@ export class CustRcptComponent {
     this.banks.set(accs.filter((a) => a.type === 'Bank')); // ponytail: bank list by type, cashbook adds the rest later
     this.cdr.detectChanges();
   }
+  async pickCust() {
+    this.alloc.set({});
+    this.openInv.set(this.f.customer ? await this.api.get<{ inv: string; date: string; outstanding: number }[]>('/open-invoices?cust=' + encodeURIComponent(this.f.customer)).catch(() => []) : []);
+    this.cdr.detectChanges();
+  }
+  cd() { this.cdr.detectChanges(); }
+  // calcAlloc (2000): received − Σ allocations
+  unalloc = (): number => { const amt = Number(this.f.amount) || 0; let sum = 0; for (const k in this.alloc()) sum += Number(this.alloc()[k]) || 0; return Math.round((amt - sum + Number.EPSILON) * 100) / 100; };
+  setAlloc(inv: string, v: unknown) { const a = { ...this.alloc() }; a[inv] = Number(v) || 0; this.alloc.set(a); this.cd(); }
   async save() {
     this.err.set(''); this.busy.set(true);
     try {
-      const r = await this.api.post<{ id: string }>('/receipts', { customer: this.f.customer, date: this.f.date, bank: this.f.bank, method: this.f.method, amount: Number(this.f.amount), bankRef: this.f.bankRef });
+      const alloc = Object.entries(this.alloc()).filter(([, v]) => v > 0).map(([inv, amt]) => ({ inv, amt }));
+      const r = await this.api.post<{ id: string }>('/receipts', { customer: this.f.customer, date: this.f.date, bank: this.f.bank, method: this.f.method, amount: Number(this.f.amount), bankRef: this.f.bankRef, alloc });
       this.toast.show('Receipt ' + r.id + ' posted.');
       this.f = { customer: '', date: todayIso(), bank: '', method: 'EFT', amount: 0, bankRef: '' };
+      this.openInv.set([]); this.alloc.set({});
     } catch (e) { this.err.set((e as ApiError).message); }
     finally { this.busy.set(false); this.cdr.detectChanges(); }
   }
@@ -308,10 +336,14 @@ export class CustRcptComponent {
     <div class="btn-grp"><button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-book"></i> Post Journal</button>
       <button class="btn btn-s" (click)="reset()">Cancel</button></div>
   </div>
-  <div class="card"><div class="card-title">Customer Journals — This Period</div>
+  <div class="card"><div class="card-title" style="display:flex;align-items:center;gap:10px">Customer Journals — This Period
+    <select [(ngModel)]="per" (ngModelChange)="cd()" style="margin-left:auto;font-size:12px;width:auto">
+      @for (m of months(); track m) { <option [value]="m">{{m}}</option> }
+      @empty { <option value=""></option> }
+    </select></div>
     <table><thead><tr><th>Date</th><th>Ref</th><th>Customer</th><th>Narration</th><th>Type</th><th class="tr">Amount</th></tr></thead>
     <tbody>
-      @for (j of list(); track j.ref) {
+      @for (j of view(); track j.ref) {
         <tr><td>{{dayMon(j.date)}}</td><td>{{j.ref}}</td><td>{{j.custName}}</td><td>{{j.description}}</td><td>{{j.type}}</td><td class="tr">{{fmtR(j.amount)}}</td></tr>
       } @empty { <tr><td colspan="6" style="color:var(--txm)">No journals posted this period.</td></tr> }
     </tbody></table></div>`,
@@ -325,6 +357,9 @@ export class CustJnlComponent {
   custs = signal<{ code: string; name: string }[]>([]);
   accs = signal<{ code: string; name: string }[]>([]);
   list = signal<{ ref: string; date: string; custName: string; description: string; type: string; amount: number }[]>([]);
+  per = ''; // This Period = a journal month (legacy never implemented the filter — latest month first)
+  months = () => [...new Set(this.list().map((j) => (j.date || '').slice(0, 7)))].filter(Boolean).sort().reverse();
+  view = () => (this.per ? this.list().filter((j) => (j.date || '').slice(0, 7) === this.per) : this.list());
   busy = signal(false); err = signal('');
   f = { party: '', date: todayIso(), type: 'inc', amount: 0, contra: '', narration: '' };
 
@@ -335,7 +370,7 @@ export class CustJnlComponent {
       this.api.get<{ code: string; name: string }[]>('/gl/accounts'),
       this.api.get<{ ref: string; date: string; custName: string; description: string; type: string; amount: number }[]>('/cust-journals').catch(() => []),
     ]);
-    this.custs.set(c); this.accs.set(a); this.list.set(l); this.cdr.detectChanges();
+    this.custs.set(c); this.accs.set(a); this.list.set(l); this.per = this.months()[0] || ''; this.cdr.detectChanges();
   }
   contraLabel = () => { const a = this.accs().find((x) => x.code === this.f.contra); return a ? a.code + ' — ' + a.name : ''; };
   cd() { this.cdr.detectChanges(); }

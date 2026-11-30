@@ -1,4 +1,4 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
@@ -12,7 +12,7 @@ assets.use(requireAuth);
 export const ASSET_CATS = ['Computer Equipment', 'Furniture & Fittings', 'Motor Vehicles', 'Plant & Machinery', 'Office Equipment', 'Tools', 'Printing Machines'];
 const DEPT_DEFAULTS = ['Administration', 'Sales', 'Operations', 'Finance', 'IT', 'Warehouse'];
 
-// lineActive (3446) in SQL: evergreen ⇒ no end, else start + term months − 1 day
+// lineActive (3446) in SQL: evergreen â‡’ no end, else start + term months âˆ’ 1 day
 const LINE_END = `case when t.ever then null else (cl.start_date + make_interval(months => cl.term) - interval '1 day')::date end`;
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
@@ -26,7 +26,7 @@ const assetLine = async (c: import('../posting.js').Client, companyId: string, c
        join contract_types t on t.company_id = cl.company_id and t.name = cl.ctype
       where cl.company_id = $1 and cl.asset_code = $2`, [companyId, code])).rows;
   const live = rows.find((r: any) => !r.le || r.le >= t);
-  return live ? `${live.code} · ${live.ctype}` : '';
+  return live ? `${live.code} Â· ${live.ctype}` : '';
 };
 
 const isInt = (v: unknown): v is number => Number.isInteger(v);
@@ -46,7 +46,7 @@ const assetSchema = z.object({
   life: z.number().optional().default(0),
 });
 
-// validateAsset port (3244–3253) — verbatim strings
+// validateAsset port (3244â€“3253) â€” verbatim strings
 const validateAsset = (o: z.infer<typeof assetSchema>): string => {
   if (!o.name.trim()) return 'Enter a description.';
   if (o.atype === 'customer') { if (!o.cust) return 'Choose the customer who owns this asset.'; return ''; }
@@ -92,7 +92,7 @@ assets.post('/assets', requireCan('assets', 'maint'), async (req: AuthedReq, res
     const e = validateAsset(o);
     if (e) throw new ApiError(400, e);
     await withTx(async (c) => {
-      if (o.atype !== 'customer') { const pe = await checkPostingDate(c, req.companyId!, o.date); if (pe) throw new ApiError(400, pe); }
+      if (o.atype !== 'customer') { const pe = await checkPostingDate(c, req.companyId!, o.date, req.user); if (pe) throw new ApiError(400, pe); }
       if (o.cust) {
         const cust = (await c.query('select code from customers where company_id = $1 and code = $2', [req.companyId, o.cust])).rows[0];
         if (!cust) throw new ApiError(400, 'Choose the customer who owns this asset.');
@@ -146,7 +146,7 @@ assets.post('/assets/:code/dispose', requireCan('assets', 'maint'), async (req: 
     await withTx(async (c) => {
       const a = (await c.query(`select code, name from assets where company_id = $1 and code = $2 and status = 'Active'`, [req.companyId, req.params.code])).rows[0];
       if (!a) throw new ApiError(404, 'Asset not found.');
-      const pe = await checkPostingDate(c, req.companyId!, todayISO());
+      const pe = await checkPostingDate(c, req.companyId!, todayISO(), req.user);
       if (pe) throw new ApiError(400, pe);
       await c.query(`update assets set status = 'Disposed', disposed = $2 where company_id = $1 and code = $3`, [req.companyId, todayISO(), a.code]);
       await logEv(req.user!.id, req.user!.username, 'Asset disposed', a.code, req.companyId);
@@ -155,7 +155,7 @@ assets.post('/assets/:code/dispose', requireCan('assets', 'maint'), async (req: 
   } catch (e) { next(e); }
 });
 
-// ── Maintenance & Service tab (renderSvc/saveSvc 3286–3304) ──
+// â”€â”€ Maintenance & Service tab (renderSvc/saveSvc 3286â€“3304) â”€â”€
 
 assets.get('/assets/services', requireCan('assets', 'maint'), async (req: AuthedReq, res, next) => {
   try {
@@ -186,7 +186,7 @@ assets.post('/assets/services', requireCan('assets', 'maint'), async (req: Authe
   } catch (e) { next(e); }
 });
 
-// ── Depreciation tab (depRows/postDep 3306–3326) ──
+// â”€â”€ Depreciation tab (depRows/postDep 3306â€“3326) â”€â”€
 
 // depRows port: company-type Active assets purchased in/before the month
 assets.get('/assets/dep', requireCan('assets', 'enq'), async (req: AuthedReq, res, next) => {
@@ -218,7 +218,7 @@ assets.get('/assets/dep', requireCan('assets', 'enq'), async (req: AuthedReq, re
   } catch (e) { next(e); }
 });
 
-// postDep (3319–3326). Legacy never wrote GL for depreciation (derived GL ignored dep) — deliberate deviation:
+// postDep (3319â€“3326). Legacy never wrote GL for depreciation (derived GL ignored dep) â€” deliberate deviation:
 // the rewrite materialises one journal per run (Dr 4020 / Cr 5010) so reports batch 7 agrees.
 assets.post('/assets/dep', requireCan('assets', 'maint'), async (req: AuthedReq, res, next) => {
   try {
@@ -226,7 +226,7 @@ assets.post('/assets/dep', requireCan('assets', 'maint'), async (req: AuthedReq,
     if (!/^\d{4}-\d{2}$/.test(month)) throw new ApiError(400, 'Choose a month.');
     await withTx(async (c) => {
       const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
-      const chk = await checkPostingDate(c, req.companyId!, last);
+      const chk = await checkPostingDate(c, req.companyId!, last, req.user);
       if (chk) throw new ApiError(400, chk);
       const rows = (await q(
         `select a.code, a.cost::float, a.res::float, a.life, a.purchase_date as date,
@@ -259,16 +259,16 @@ assets.post('/assets/dep', requireCan('assets', 'maint'), async (req: AuthedReq,
       const ref = `DEP-${String((await c.query(`select count(*)::int as n from journals where company_id = $1 and ref like 'DEP-%'`, [req.companyId])).rows[0].n + 1).padStart(4, '0')}`;
       await postJournal(c, {
         companyId: req.companyId!, fyId, date: last, ref, src: 'Depreciation', srcType: 'depreciation', srcId: month,
-        desc: `Monthly depreciation — ${month}`, userId: req.user!.id,
+        desc: `Monthly depreciation â€” ${month}`, userId: req.user!.id,
         lines: [{ acc: '4020', dr: total, cr: 0 }, { acc: '5010', dr: 0, cr: total }],
       });
-      await logEv(req.user!.id, req.user!.username, 'Depreciation posted', `${month} — ${todo.length} assets, ${total}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Depreciation posted', `${month} â€” ${todo.length} assets, ${total}`, req.companyId);
       res.json({ count: todo.length, total });
     });
   } catch (e) { next(e); }
 });
 
-// ── Asset Buy-Back from Customer (openBB/saveBB 5759–5788) ──
+// â”€â”€ Asset Buy-Back from Customer (openBB/saveBB 5759â€“5788) â”€â”€
 
 const bbSchema = z.object({
   cust: z.string(), asset: z.string(), date: z.string(), price: z.number(),
@@ -306,12 +306,12 @@ assets.post('/assets/buybacks', requireCan('assets', 'maint'), async (req: Authe
       const onLine = await assetLine(c, req.companyId!, a.code);
       if (onLine) throw new ApiError(400, `This asset is on contract line ${onLine}. Change the customer on the contract instead.`);
       if (!o.date) throw new ApiError(400, 'Enter the buy-back date.');
-      if (!(o.price > 0)) throw new ApiError(400, 'Enter the price — it must be greater than zero.');
+      if (!(o.price > 0)) throw new ApiError(400, 'Enter the price â€” it must be greater than zero.');
       if (o.to === 'company') {
         if (!(o.res >= 0) || o.res >= o.price) throw new ApiError(400, 'Residual value must be zero or more and less than the price.');
         if (!Number.isInteger(o.life) || o.life < 1 || o.life > 600) throw new ApiError(400, 'Useful life must be between 1 and 600 months.');
       }
-      const pe = await checkPostingDate(c, req.companyId!, o.date);
+      const pe = await checkPostingDate(c, req.companyId!, o.date, req.user);
       if (pe) throw new ApiError(400, pe);
       const cust = (await c.query('select code, name from customers where company_id = $1 and code = $2', [req.companyId, o.cust])).rows[0];
       if (!cust) throw new ApiError(400, 'Select the customer.');
@@ -328,7 +328,7 @@ assets.post('/assets/buybacks', requireCan('assets', 'maint'), async (req: Authe
       if (missing.length) throw new ApiError(400, `Buy-back needs account ${missing[0]} on the Chart of Accounts.`);
       const jid = await postJournal(c, {
         companyId: req.companyId!, fyId, date: o.date, ref: id,
-        src: 'Asset Buy-Back', srcType: 'asset_buyback', srcId: id, desc: `${cust.name} · ${a.code}`, userId: req.user!.id,
+        src: 'Asset Buy-Back', srcType: 'asset_buyback', srcId: id, desc: `${cust.name} Â· ${a.code}`, userId: req.user!.id,
         lines: [
           { acc: drAcc, dr: o.price, cr: 0 },
           ...(vat ? [{ acc: '6300', dr: vat, cr: 0 }] : []),
@@ -349,14 +349,14 @@ assets.post('/assets/buybacks', requireCan('assets', 'maint'), async (req: Authe
         await c.query(
           `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
            values ($1,'cust',$2,$3,$4,'Buy-Back',$5,0,$6,$7)`,
-          [req.companyId, cust.code, o.date, id, 'Asset buy-back — ' + a.name + (o.ref ? ' (' + o.ref + ')' : ''), tot, jid]);
-      await logEv(req.user!.id, req.user!.username, 'Asset bought back', `${id} · ${a.code} from ${cust.name} · ${tot}`, req.companyId);
+          [req.companyId, cust.code, o.date, id, 'Asset buy-back â€” ' + a.name + (o.ref ? ' (' + o.ref + ')' : ''), tot, jid]);
+      await logEv(req.user!.id, req.user!.username, 'Asset bought back', `${id} Â· ${a.code} from ${cust.name} Â· ${tot}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
 });
 
-// ── Convert Inventory Asset → Rental Equipment (openCV/saveCV 5791–5818) ──
+// â”€â”€ Convert Inventory Asset â†’ Rental Equipment (openCV/saveCV 5791â€“5818) â”€â”€
 
 const cvSchema = z.object({
   asset: z.string(), date: z.string(), res: z.number(), life: z.number(),
@@ -391,7 +391,7 @@ assets.post('/assets/conversions', requireCan('assets', 'maint'), async (req: Au
       if (!(o.res >= 0) || o.res >= a.cost) throw new ApiError(400, `Residual value must be zero or more and less than the cost (${fmtR(a.cost)}).`);
       if (!Number.isInteger(o.life) || o.life < 1 || o.life > 600) throw new ApiError(400, 'Useful life must be between 1 and 600 months.');
       if (o.from === o.to) throw new ApiError(400, 'The Inventory GL and Rental Equipment GL must be different accounts.');
-      const pe = await checkPostingDate(c, req.companyId!, o.date);
+      const pe = await checkPostingDate(c, req.companyId!, o.date, req.user);
       if (pe) throw new ApiError(400, pe);
       // ensureRentGL (5793): the Rental Equipment account is created on first use
       const have = new Set((await c.query(`select code from accounts where company_id = $1 and code = any($2::text[])`, [req.companyId, [o.from, o.to]])).rows.map((r: any) => r.code));
@@ -416,7 +416,7 @@ assets.post('/assets/conversions', requireCan('assets', 'maint'), async (req: Au
       await c.query(
         `update assets set atype = 'company', acq_date = $3, purchase_date = $4, res = $5, life = $6 where company_id = $1 and code = $2`,
         [req.companyId, a.code, a.date, o.date, o.res, o.life]);
-      await logEv(req.user!.id, req.user!.username, 'Asset converted to rental equipment', `${id} · ${a.code} · ${fmtR(a.cost)}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Asset converted to rental equipment', `${id} Â· ${a.code} Â· ${fmtR(a.cost)}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }

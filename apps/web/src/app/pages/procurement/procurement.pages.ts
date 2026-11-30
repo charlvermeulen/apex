@@ -387,8 +387,8 @@ export class PoComponent {
   async setStatus(o: Po, to: string) {
     if (to === 'Cancelled' && !confirm('Cancel ' + o.id + '?')) return;
     try {
-      await this.api.post('/purchase-orders/' + o.id + '/status', { to });
-      if (to === 'Approved') this.toast.show('Purchase order approved. Requestor email notifications arrive with the outbox batch.');
+      const r = await this.api.post<{ note?: string }>('/purchase-orders/' + o.id + '/status', { to });
+      if (to === 'Approved') this.toast.show(String(r?.note || 'Purchase order approved.'));
       await this.reload();
     } catch (e) { this.toast.show((e as ApiError).message); }
     this.cdr.detectChanges();

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
@@ -14,7 +14,7 @@ const lineSchema = z.object({
   cr: z.number().optional().default(0),
 });
 
-// ── New Journal Entry (legacy postJnl 2018–2024) ──
+// â”€â”€ New Journal Entry (legacy postJnl 2018â€“2024) â”€â”€
 
 gl.post('/journals', requireCan('gl', 'trans'), async (req: AuthedReq, res, next) => {
   try {
@@ -23,7 +23,7 @@ gl.post('/journals', requireCan('gl', 'trans'), async (req: AuthedReq, res, next
       const dr = r2(p.lines.reduce((s, l) => s + l.dr, 0));
       const cr = r2(p.lines.reduce((s, l) => s + l.cr, 0));
       if (p.lines.some((l) => (l.dr > 0 && l.cr > 0))) throw new ApiError(400, 'Each line needs an account and either a debit or a credit.');
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
       if (!(dr > 0) || Math.abs(dr - cr) >= 0.005) throw new ApiError(400, 'Cannot post: debits must equal credits and be greater than zero.');
       for (const l of p.lines) {
@@ -43,13 +43,13 @@ gl.post('/journals', requireCan('gl', 'trans'), async (req: AuthedReq, res, next
         await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7)',
           [jr.rows[0].id, req.companyId, seq, l.acc, l.nar || null, r2(l.dr), r2(l.cr)]);
       }
-      await logEv(req.user!.id, req.user!.username, 'Journal posted', `${ref} · ${p.desc}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Journal posted', `${ref} Â· ${p.desc}`, req.companyId);
       res.status(201).json({ ref });
     });
   } catch (e) { next(e); }
 });
 
-// ── Journal Batches (legacy saveBatch 2267–2284 with Open/Posted, persisted) ──
+// â”€â”€ Journal Batches (legacy saveBatch 2267â€“2284 with Open/Posted, persisted) â”€â”€
 
 gl.post('/batches', requireCan('gl', 'trans'), async (req: AuthedReq, res, next) => {
   try {
@@ -70,7 +70,7 @@ gl.post('/batches', requireCan('gl', 'trans'), async (req: AuthedReq, res, next)
       const balanced = Math.abs(dr - cr) < 0.005;
       if (p.status === 'Posted' && !balanced) throw new ApiError(400, 'Cannot post: debits must equal credits. Save as Open to keep working on it.');
       if (p.status === 'Posted') {
-        const pe = await checkPostingDate(c, req.companyId!, p.date);
+        const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
         if (pe) throw new ApiError(400, pe);
       }
       for (const l of L) {
@@ -90,7 +90,7 @@ gl.post('/batches', requireCan('gl', 'trans'), async (req: AuthedReq, res, next)
         await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7)',
           [jr.rows[0].id, req.companyId, seq, l.acc, l.nar || null, r2(l.dr), r2(l.cr)]);
       }
-      await logEv(req.user!.id, req.user!.username, p.status === 'Posted' ? 'Journal batch posted' : 'Journal batch saved open', `${ref} · ${p.desc}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, p.status === 'Posted' ? 'Journal batch posted' : 'Journal batch saved open', `${ref} Â· ${p.desc}`, req.companyId);
       res.status(201).json({ ref, id: jr.rows[0].id, balanced });
     });
   } catch (e) { next(e); }
@@ -108,7 +108,7 @@ gl.get('/batches', requireCan('gl', 'enq'), async (req: AuthedReq, res, next) =>
   } catch (e) { next(e); }
 });
 
-// postOpen port (2290–2295)
+// postOpen port (2290â€“2295)
 gl.patch('/batches/:id/post', requireCan('gl', 'trans'), async (req: AuthedReq, res, next) => {
   try {
     await withTx(async (c) => {
@@ -116,7 +116,7 @@ gl.patch('/batches/:id/post', requireCan('gl', 'trans'), async (req: AuthedReq, 
       if (!b) throw new ApiError(404, 'Batch not found.');
       const agg = (await c.query(`select sum(debit)::float as dr, sum(credit)::float as cr from journal_lines where journal_id = $1`, [b.id])).rows[0];
       if (Math.abs(Number(agg.dr) - Number(agg.cr)) >= 0.005) throw new ApiError(400, 'Cannot post: this batch is out of balance.');
-      const pe = await checkPostingDate(c, req.companyId!, b.journal_date);
+      const pe = await checkPostingDate(c, req.companyId!, b.journal_date, req.user);
       if (pe) throw new ApiError(400, pe);
       const cur = (await c.query('select status from journals where id = $1', [b.id])).rows[0].status;
       if (cur === 'Open') {
@@ -128,7 +128,7 @@ gl.patch('/batches/:id/post', requireCan('gl', 'trans'), async (req: AuthedReq, 
   } catch (e) { next(e); }
 });
 
-// ── General Journal listing (legacy gl-jnl) ──
+// â”€â”€ General Journal listing (legacy gl-jnl) â”€â”€
 
 gl.get('/journals', requireCan('gl', 'enq'), async (req: AuthedReq, res, next) => {
   try {
@@ -148,7 +148,7 @@ gl.get('/journals', requireCan('gl', 'enq'), async (req: AuthedReq, res, next) =
   } catch (e) { next(e); }
 });
 
-// ── Account Enquiry (ENQ.gl per account — glEnqSync 5581 + renderEnq 1974–1989) ──
+// â”€â”€ Account Enquiry (ENQ.gl per account â€” glEnqSync 5581 + renderEnq 1974â€“1989) â”€â”€
 
 gl.get('/accounts/:code/ledger', requireCan('gl', 'enq'), async (req: AuthedReq, res, next) => {
   try {
@@ -174,13 +174,13 @@ gl.get('/accounts/:code/ledger', requireCan('gl', 'enq'), async (req: AuthedReq,
     moves.forEach((m) => {
       if ((from && m.date < from) || (to && m.date > to)) return;
       bal += dr ? m.dr - m.cr : m.cr - m.dr;
-      rows.push({ date: m.date, ref: m.ref, desc: m.src + ' — ' + (m.description || ''), dr: m.dr, cr: m.cr, bal: r2(bal) });
+      rows.push({ date: m.date, ref: m.ref, desc: m.src + ' â€” ' + (m.description || ''), dr: m.dr, cr: m.cr, bal: r2(bal) });
     });
     res.json({ code: acc.code, name: acc.name, open: r2(open), side: dr ? 'dr' : 'cr', opening, rows, closing: r2(bal) });
   } catch (e) { next(e); }
 });
 
-// journal enquiry — flat lines listing (legacy filterJ)
+// journal enquiry â€” flat lines listing (legacy filterJ)
 gl.get('/journal-lines', requireCan('gl', 'enq'), async (req: AuthedReq, res, next) => {
   try {
     const from = String(req.query.from || ''), to = String(req.query.to || '');

@@ -1,19 +1,54 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan, requireCanEither } from '../middleware.js';
 
 // report read access on list endpoints: legacy reports rendered POs/GRNs/sinvs from DATA (viewer OK)
 const readRep = requireCanEither(['procurement', 'trans'], ['reports', 'rep']);
-import { checkPostingDate, nextDocRef, postJournal, r2, withTx, type Client } from '../posting.js';
+import { checkPostingDate, fmtD, nextDocRef, postJournal, r2, withTx, type Client } from '../posting.js';
 import { fyIdFor, postSubJournal, subJnlSchema } from './sales.routes.js';
+import { sendAndLog } from '../mailer.js';
 
 export const purchases = Router();
 purchases.use(requireAuth);
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
+const money = (n: number): string => 'R ' + n.toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// ── Supplier Invoices (legacy saveSinv 5129–5139 + glJournalBase 5543) ──
+// poNotifyRequestor (legacy 5822) — email the requestor once per PO on release. No outbox row in
+// legacy (statements only); logEv carries the same 'PO …' action strings verbatim.
+const poNotifyRequestor = async (req: AuthedReq, id: string): Promise<string> => {
+  const o = (await q(
+    `select p.*, e.name as "byName", e.email as "byEmail", s.name as "supName", c.name as "coName"
+       from purchase_orders p
+         left join employees e on e.company_id = p.company_id and e.code = p.ordered_by
+         join suppliers s on s.company_id = p.company_id and s.code = p.supplier_code
+         join companies c on c.id = p.company_id
+      where p.company_id = $1 and p.id = $2`, [req.companyId, id])).rows[0];
+  if (!o || o.status !== 'Approved') return '';
+  if (o.n_rel) return '';
+  const skip = (m: string) => { void logEv(req.user!.id, req.user!.username, 'PO notification not sent', `${id} · ${m}`, req.companyId); return `Requestor not notified: ${m}.`; };
+  if (!o.byName) return skip(`no requestor (Ordered by) on ${id}`);
+  if (!o.byEmail) return skip(`${o.byName} has no email address`);
+  const lines = (await q(`select descr as "desc", qty::float, price::float, vat from purchase_order_lines where company_id = $1 and po_id = $2 order by seq`, [req.companyId, id])).rows as any[];
+  const tot = poTotals(lines.map((l: any) => ({ ...l, vat: String(l.vat) })));
+  const rows: [string, string][] = [['Purchase order', id], ['Supplier', o.supName], ['Order date', fmtD(String(o.order_date))], ['Delivery required by', fmtD(String(o.due_date))], ['Total (incl VAT)', money(tot.inc)], ['Approved', fmtD(String(o.approved_date))]];
+  if (o.ref) rows.push(['Reference', o.ref]);
+  if (o.deliver_to) rows.push(['Deliver to', o.deliver_to]);
+  const intro = `Hi ${String(o.byName).split(' ')[0]}, your purchase order has been approved and released.`;
+  const subject = `Purchase order ${id} released — ${o.coName}`;
+  const text = intro + '\n\n' + rows.map((r) => r[0] + ': ' + r[1]).join('\n') + '\n\nItems:\n' + lines.map((l: any) => `• ${l.qty} × ${l.desc}`).join('\n') + '\n\nRegards\n' + o.coName;
+  const esc = (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222"><p>${esc(intro)}</p><table style="border-collapse:collapse">`
+    + rows.map((r) => `<tr><td style="padding:4px 14px 4px 0;color:#777">${esc(r[0])}</td><td style="padding:4px 0"><strong>${esc(r[1])}</strong></td></tr>`).join('')
+    + `</table><p><strong>Items</strong></p><ul>${lines.map((l: any) => `<li>${esc(l.qty)} × ${esc(l.desc)}</li>`).join('')}</ul><p>Regards<br>${esc(o.coName)}</p></div>`;
+  const r = await sendAndLog(req.companyId!, req.user ?? null, id, { to: [o.byEmail], cc: [], subject, text, html }, 'PO released notification');
+  if (r.status === 'Failed') { void logEv(req.user!.id, req.user!.username, 'PO notification failed', `${id} · ${r.detail}`, req.companyId); return `Requestor notification failed: ${r.detail}`; }
+  await q('update purchase_orders set n_rel = current_date where company_id = $1 and id = $2', [req.companyId, id]);
+  return `Requestor ${o.byName} notified (${r.status.toLowerCase()}).`;
+};
+
+// â”€â”€ Supplier Invoices (legacy saveSinv 5129â€“5139 + glJournalBase 5543) â”€â”€
 
 const piSchema = z.object({
   supplier: z.string().trim(),
@@ -50,7 +85,7 @@ purchases.post('/supplier-invoices', requireCan('procurement', 'trans'), async (
       if (!(p.amount > 0)) throw new ApiError(400, 'Enter the invoice amount.');
       const acc = (await c.query('select code from accounts where company_id = $1 and code = $2', [req.companyId, p.acc])).rows[0];
       if (!acc) throw new ApiError(400, 'Select the expense account.');
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
       const ex = r2(p.amount);
       const vat = p.vat === '15' ? r2(ex * 0.15) : 0;
@@ -85,15 +120,15 @@ purchases.post('/supplier-invoices', requireCan('procurement', 'trans'), async (
       await c.query(
         `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
          values ($1,'sup',$2,$3,$4,'Supplier Invoice',$5,0,$6,$7)`,
-        [req.companyId, sup.code, p.date, id, 'Invoice ' + p.theirNo.trim() + (p.desc ? ' — ' + p.desc : ''), tot, jid],
+        [req.companyId, sup.code, p.date, id, 'Invoice ' + p.theirNo.trim() + (p.desc ? ' â€” ' + p.desc : ''), tot, jid],
       );
-      await logEv(req.user!.id, req.user!.username, 'Supplier invoice captured', `${id} · ${sup.name}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Supplier invoice captured', `${id} Â· ${sup.name}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
 });
 
-// ── Debit Notes (legacy sdn form; reverse of PI: Dr AP, Cr expense, Cr VAT input) ──
+// â”€â”€ Debit Notes (legacy sdn form; reverse of PI: Dr AP, Cr expense, Cr VAT input) â”€â”€
 
 const dnSchema = z.object({
   supplier: z.string().trim(),
@@ -124,7 +159,7 @@ purchases.post('/debit-notes', requireCan('procurement', 'trans'), async (req: A
       if (!p.orig) throw new ApiError(400, 'Enter the original invoice number.');
       if (!p.date) throw new ApiError(400, 'Enter the debit note date.');
       if (!(p.amount > 0)) throw new ApiError(400, 'Enter the debit note amount.');
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
       const orig = (await c.query('select account from supplier_invoices where company_id = $1 and id = $2', [req.companyId, p.orig])).rows[0];
       const acc = orig?.account ?? sup.default_exp ?? '2000';
@@ -150,15 +185,15 @@ purchases.post('/debit-notes', requireCan('procurement', 'trans'), async (req: A
       await c.query(
         `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
          values ($1,'sup',$2,$3,$4,'Debit Note',$5,$6,0,$7)`,
-        [req.companyId, sup.code, p.date, id, 'Debit Note — ' + p.orig, tot, jid],
+        [req.companyId, sup.code, p.date, id, 'Debit Note â€” ' + p.orig, tot, jid],
       );
-      await logEv(req.user!.id, req.user!.username, 'Debit note created', `${id} · ${sup.code} · ${p.orig}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Debit note created', `${id} Â· ${sup.code} Â· ${p.orig}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
 });
 
-// ── Supplier Journals ──
+// â”€â”€ Supplier Journals â”€â”€
 
 purchases.post('/sup-journal', requireCan('suppliers', 'trans'), async (req: AuthedReq, res, next) => {
   try {
@@ -179,7 +214,7 @@ purchases.get('/sup-journals', requireCan('suppliers', 'enq'), async (req: Authe
   } catch (e) { next(e); }
 });
 
-// ── Purchase Orders (legacy openPO/savePO 4996–5065) ──
+// â”€â”€ Purchase Orders (legacy openPO/savePO 4996â€“5065) â”€â”€
 
 const poLineSchema = z.object({
   stock: z.string().optional().default(''),
@@ -188,7 +223,7 @@ const poLineSchema = z.object({
   price: z.number(),
   vat: z.enum(['15', '0']),
 });
-// poTotals (4998) — line totals r2(q*price), vat r2(per line), summed
+// poTotals (4998) â€” line totals r2(q*price), vat r2(per line), summed
 const poTotals = (lines: { qty: number; price: number; vat: string }[]) => {
   let ex = 0, vat = 0;
   lines.forEach((l) => { const t = r2(l.qty * l.price); ex += t; vat += r2(t * Number(l.vat) / 100); });
@@ -227,14 +262,14 @@ purchases.get('/purchase-orders', readRep, async (req: AuthedReq, res, next) => 
   try { res.json(await poList(req.companyId!)); } catch (e) { next(e); }
 });
 
-// 'Requestor (ordered by)' — active employees for the PO form (procurement-visible, mirrors /techs)
+// 'Requestor (ordered by)' â€” active employees for the PO form (procurement-visible, mirrors /techs)
 purchases.get('/po-staff', requireCan('procurement', 'trans'), async (req: AuthedReq, res, next) => {
   try {
     res.json((await q(`select code, name from employees where company_id = $1 and active order by name`, [req.companyId])).rows);
   } catch (e) { next(e); }
 });
 
-// savePO (5021–5027) — validation verbatim
+// savePO (5021â€“5027) â€” validation verbatim
 const poSchema = z.object({
   sup: z.string().trim(), date: z.string(), due: z.string(), ref: z.string().trim().optional().default(''),
   by: z.string().optional().default(''), deliver: z.string().trim().optional().default(''), notes: z.string().trim().optional().default(''),
@@ -273,7 +308,7 @@ purchases.post('/purchase-orders', requireCan('procurement', 'trans'), async (re
           `insert into purchase_order_lines (company_id, po_id, seq, stock_sku, descr, qty, price, vat) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
           [req.companyId, id, i + 1, l.stock || null, l.desc, l.qty, l.price, Number(l.vat)]);
       }
-      await logEv(req.user!.id, req.user!.username, 'Purchase order created', `${id} · ${o.sup}`, req.companyId);
+      await logEv(req.user!.id, req.user!.username, 'Purchase order created', `${id} Â· ${o.sup}`, req.companyId);
       res.status(201).json({ id });
     });
   } catch (e) { next(e); }
@@ -307,7 +342,7 @@ purchases.patch('/purchase-orders/:id', requireCan('procurement', 'trans'), asyn
   } catch (e) { next(e); }
 });
 
-// poStatus (5032–5038) — approve/mark sent/cancel
+// poStatus (5032â€“5038) â€” approve/mark sent/cancel
 purchases.post('/purchase-orders/:id/status', requireCan('procurement', 'trans'), async (req: AuthedReq, res, next) => {
   try {
     const { to } = z.object({ to: z.enum(['Approved', 'Sent', 'Cancelled', 'Received']) }).parse(req.body);
@@ -325,8 +360,11 @@ purchases.post('/purchase-orders/:id/status', requireCan('procurement', 'trans')
       await c.query(`update purchase_orders set status = $3, approved_date = case when $4::bool then current_date else approved_date end
                       where company_id = $1 and id = $2`, [req.companyId, o.id, to, to === 'Approved']);
       await logEv(req.user!.id, req.user!.username, `Purchase order ${to.toLowerCase()}`, o.id, req.companyId);
-      res.json({ ok: true });
     });
+    // pool reads can't see the tx's uncommitted status — run the notice after commit
+    let note = '';
+    if (to === 'Approved') note = await poNotifyRequestor(req, String(req.params.id));
+    res.json({ ok: true, note });
   } catch (e) { next(e); }
 });
 
@@ -344,9 +382,9 @@ purchases.delete('/purchase-orders/:id', requireCan('procurement', 'trans'), asy
   } catch (e) { next(e); }
 });
 
-// ── Goods Received Notes (legacy openGRN/saveGRN 5076–5115) ──
+// â”€â”€ Goods Received Notes (legacy openGRN/saveGRN 5076â€“5115) â”€â”€
 
-// applyGrnStock (5363–5365): lines with a stock product add a qty_in move
+// applyGrnStock (5363â€“5365): lines with a stock product add a qty_in move
 purchases.get('/grns', readRep, async (req: AuthedReq, res, next) => {
   try {
     const h = (await q(
@@ -393,7 +431,7 @@ purchases.post('/grns', requireCan('procurement', 'trans'), async (req: AuthedRe
       if (o.supplier_code !== p.sup) throw new ApiError(400, 'Select the supplier.');
       if (!p.date) throw new ApiError(400, 'Enter the date received.');
       if (p.date < String(o.order_date)) throw new ApiError(400, `The date received cannot be before the order date (${fmtDate(String(o.order_date))}).`);
-      const pe = await checkPostingDate(c, req.companyId!, p.date);
+      const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
       const pl = (await c.query(`select seq, stock_sku, descr, qty::float, price::float, vat::float from purchase_order_lines where company_id = $1 and po_id = $2 order by seq`, [req.companyId, o.id])).rows as any[];
       const rc: Record<number, number> = {};
@@ -406,7 +444,7 @@ purchases.post('/grns', requireCan('procurement', 'trans'), async (req: AuthedRe
         if (!l) throw new ApiError(400, 'You cannot receive more than is outstanding on the order.');
         const out = r2(l.qty - (rc[l.seq] ?? 0));
         if (r.qty < 0) throw new ApiError(400, 'Quantities cannot be negative.');
-        if (r.qty > out + 1e-9) throw new ApiError(400, `You cannot receive more than is outstanding on “${l.descr}” (${out}).`);
+        if (r.qty > out + 1e-9) throw new ApiError(400, `You cannot receive more than is outstanding on â€œ${l.descr}â€ (${out}).`);
         if (r.qty > 0) lines.push({ i: l.seq, descr: l.descr, stock: l.stock_sku || '', qty: r.qty, price: l.price, vat: l.vat });
       }
       if (!lines.length) throw new ApiError(400, 'Enter a received quantity for at least one line.');
@@ -421,7 +459,7 @@ purchases.post('/grns', requireCan('procurement', 'trans'), async (req: AuthedRe
         if (l.stock) {
           const has = (await c.query(`select 1 as x from stock_items where company_id = $1 and sku = $2`, [req.companyId, l.stock])).rows.length;
           if (has) await c.query(`insert into stock_moves (company_id, sku, move_date, ref, description, qty_in) values ($1,$2,$3,$4,$5,$6)`,
-            [req.companyId, l.stock, p.date, id, 'Goods received — ' + o.id, l.qty]);
+            [req.companyId, l.stock, p.date, id, 'Goods received â€” ' + o.id, l.qty]);
         }
       }
       const after: Record<number, number> = { ...rc };
@@ -436,7 +474,7 @@ purchases.post('/grns', requireCan('procurement', 'trans'), async (req: AuthedRe
   } catch (e) { next(e); }
 });
 
-// PO open-lines lookup for the GRN modal (gnSupChanged 5086–5089)
+// PO open-lines lookup for the GRN modal (gnSupChanged 5086â€“5089)
 purchases.get('/grn-lookup', requireCan('procurement', 'trans'), async (req: AuthedReq, res, next) => {
   try {
     const rows = (await q(
@@ -445,7 +483,7 @@ purchases.get('/grn-lookup', requireCan('procurement', 'trans'), async (req: Aut
                   from purchase_order_lines l where l.company_id = p.company_id and l.po_id = p.id), 0)::float as tot
          from purchase_orders p where p.company_id = $1 and p.supplier_code = $2 and p.status in ('Approved','Sent','Part received')
         order by p.id desc`, [req.companyId, req.query.sup ?? ''])).rows as any[];
-    res.json(rows.map((r) => ({ id: r.id, due: r.due, label: `${r.id} · due ${fmtDate(r.due)} · R ${(r.tot ?? 0).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` })));
+    res.json(rows.map((r) => ({ id: r.id, due: r.due, label: `${r.id} Â· due ${fmtDate(r.due)} Â· R ${(r.tot ?? 0).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` })));
   } catch (e) { next(e); }
 });
 const MONS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];

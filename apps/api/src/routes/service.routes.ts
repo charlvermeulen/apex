@@ -3,11 +3,56 @@ import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
 import { fmtD, nextDocRef, postJournal, r2, withTx, type Client } from '../posting.js';
+import { loadSettings, sendAndLog } from '../mailer.js';
 
 // ══ Service: calls, requests, work orders, WIP, SLA (legacy 3706–3792, 4455–4601) ══
 export const service = Router();
 service.use(requireAuth);
 
+// svcNotify 5667 + svcNotifyCheck 5679 — email the customer's Service Email once on first save
+// and once on completion (n_created/n_done). Skips/logs verbatim; no outbox row in legacy.
+const svcNotifyCheck = async (req: AuthedReq, code: string, notify: string[]): Promise<void> => {
+  try {
+    const c = (await q(
+      `select s.*, cu.svc_email as "svcEmail", t.name as "techName", co.name as "coName"
+         from service_calls s
+           join customers cu on cu.company_id = s.company_id and cu.code = s.cust_code
+           left join employees t on t.company_id = s.company_id and t.code = s.tech_code
+           join companies co on co.id = s.company_id
+        where s.company_id = $1 and s.code = $2`, [req.companyId, code])).rows[0];
+    if (!c) return;
+    const todo: ('created' | 'completed')[] = [];
+    if (!c.n_created) todo.push('created');
+    if (c.status === 'Completed' && !c.n_done) todo.push('completed');
+    const st = await loadSettings(req.companyId!);
+    for (const k of todo) {
+      const skip = (m: string) => { void logEv(req.user!.id, req.user!.username, 'Service notification not sent', `${code} · ${m}`, req.companyId); notify.push(`Service notification not sent: ${m}.`); };
+      if (!c.svcEmail) { skip(`no Service Email for ${c.cust_code}`); continue; }
+      if ((st?.mode ?? 'simulate') === 'mailto') { skip('delivery is set to “Email app” — switch to a mail relay for automatic notifications'); continue; }
+      const done = k === 'completed';
+      const rows: [string, string][] = ([['Call', c.code], ['Customer', c.cust_code], ['Equipment', c.asset_code], ['Type', c.type], ['Priority', c.pri], ['Logged', c.logged ? fmtD(String(c.logged)) : '—'], ['Problem reported', c.descr || '—'], ['Technician', c.techName || 'To be assigned']] as [string, string][])
+        .concat(done ? ([['Completed', c.completed ? fmtD(String(c.completed)) : '—'], ['Hours', String(c.hours || 0)], ['Work done', c.res || '—']] as [string, string][]) : ([['Status', c.status]] as [string, string][]));
+      const subject = (done ? 'Service call completed — ' : 'Service call logged — ') + code + ' — ' + c.coName;
+      const intro = done ? 'Your service call has been completed.' : 'We have logged your service call and will attend to it shortly.';
+      const esc = (v: unknown) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const text = intro + '\n\n' + rows.map((r) => r[0] + ': ' + r[1]).join('\n') + '\n\nRegards\n' + c.coName;
+      const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222"><p>${esc(intro)}</p><table style="border-collapse:collapse">`
+        + rows.map((r) => `<tr><td style="padding:4px 14px 4px 0;color:#777">${esc(r[0])}</td><td style="padding:4px 0"><strong>${esc(r[1])}</strong></td></tr>`).join('')
+        + `</table><p>Regards<br>${esc(c.coName)}</p></div>`;
+      const r = await sendAndLog(req.companyId!, req.user ?? null, c.cust_code,
+        { to: [c.svcEmail], cc: [], subject, text, html }, done ? 'Service notification (call completed)' : 'Service notification (call logged)');
+      if (r.status === 'Failed') { void logEv(req.user!.id, req.user!.username, 'Service notification failed', `${code} · ${r.detail}`, req.companyId); notify.push(`Service notification failed: ${r.detail}`); continue; }
+      await q(k === 'created'
+        ? 'update service_calls set n_created = current_date where company_id = $1 and code = $2'
+        : 'update service_calls set n_done = current_date where company_id = $1 and code = $2',
+        [req.companyId, code]);
+      notify.push(`Service notification ${r.status.toLowerCase()} to ${c.svcEmail}.`);
+    }
+  } catch (e: unknown) {
+    // notifications must never fail the save
+    console.error('svcNotify error', e);
+  }
+};
 const todayISO = () => new Date().toISOString().slice(0, 10);
 const dayAdd = (iso: string, n: number): string => new Date(Date.parse(iso + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const daysBetween = (a: string, b: string): number => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
@@ -86,12 +131,14 @@ service.post('/calls', requireCan('service', 'trans'), async (req: AuthedReq, re
   try {
     const o = callSchema.parse(req.body);
     if (o.status === 'Logged' && o.tech) o.status = 'Assigned'; // 3779
+    let code = '';
+    const notify: string[] = [];
     await withTx(async (c) => {
       const a = (await c.query('select code, status, cust_code from assets where company_id = $1 and code = $2', [req.companyId, o.asset])).rows[0];
       const t = o.tech ? (await c.query('select code from employees where company_id = $1 and code = $2', [req.companyId, o.tech])).rows[0] : undefined;
       const e = validateCall(o, true, a, t);
       if (e) throw new ApiError(400, e);
-      const code = await nextDocRef(c, req.companyId!, 'service_calls', 'SC', 1, 'code', 4);
+      code = await nextDocRef(c, req.companyId!, 'service_calls', 'SC', 1, 'code', 4);
       const completed = o.status === 'Completed' ? o.completed : '';
       await c.query(
         `insert into service_calls (company_id, code, cust_code, asset_code, type, pri, descr, status, tech_code, logged, sched, completed, hours, cost, res)
@@ -100,8 +147,9 @@ service.post('/calls', requireCan('service', 'trans'), async (req: AuthedReq, re
       if (o.status === 'Completed')
         await writeSvcHistory(c, req.companyId!, { asset: o.asset, code, completed, type: o.type, tech: o.tech, cost: o.cost, res: o.res.trim() }, (t as any)?.name || '');
       await logEv(req.user!.id, req.user!.username, 'Service call logged', `${code} ${o.status}`, req.companyId);
-      res.status(201).json({ code });
     });
+    await svcNotifyCheck(req, code, notify); // legacy ran svcNotifyCheck after save (3787), toasts included
+    res.status(201).json({ code, notify });
   } catch (e) { next(e); }
 });
 
@@ -110,8 +158,7 @@ service.post('/calls/:code', requireCan('service', 'trans'), async (req: AuthedR
     const o = callSchema.parse(req.body);
     if (o.status === 'Logged' && o.tech) o.status = 'Assigned';
     await withTx(async (c) => {
-      const base = (await c.query(`select code, cust_code as cust, asset_code as asset, logged, status, svc_logged as "svcLogged" from service_calls where company_id = $1 and code = $2`, [req.companyId, req.params.code])).rows[0];
-      if (!base) throw new ApiError(404, 'Service call not found.');
+      const base = (await c.query(`select code, cust_code as cust, asset_code as asset, logged, status, svc_logged as "svcLogged" from service_calls where company_id = $1 and code = $2`, [req.companyId, req.params.code])).rows[0];      if (!base) throw new ApiError(404, 'Service call not found.');
       if (!callOpen(base.status)) throw new ApiError(409, `That service call is ${base.status.toLowerCase()} and cannot be changed.`);
       const a = (await c.query('select code, status, cust_code from assets where company_id = $1 and code = $2', [req.companyId, base.asset])).rows[0];
       const t = o.tech ? (await c.query('select code, name from employees where company_id = $1 and code = $2', [req.companyId, o.tech])).rows[0] : undefined;
@@ -126,8 +173,10 @@ service.post('/calls/:code', requireCan('service', 'trans'), async (req: AuthedR
       if (o.status === 'Completed' && !base.svcLogged)
         await writeSvcHistory(c, req.companyId!, { asset: base.asset, code: base.code, completed, type: o.type, tech: o.tech, cost: o.cost, res: o.res.trim() }, (t as any)?.name || '');
       await logEv(req.user!.id, req.user!.username, 'Service call updated', `${base.code} ${o.status}`, req.companyId);
-      res.json({ code: base.code });
     });
+    const notify: string[] = [];
+    await svcNotifyCheck(req, String(req.params.code), notify); // 3787
+    res.json({ code: req.params.code, notify });
   } catch (e) { next(e); }
 });
 
@@ -452,10 +501,11 @@ const syncWoToCall = async (c: Client, req: AuthedReq, o: z.infer<typeof woSchem
 service.post('/workorders', requireCan('service', 'trans'), async (req: AuthedReq, res, next) => {
   try {
     const o = woSchema.parse(req.body);
+    let code = '';
     await withTx(async (c) => {
       const hasOpenWo = !!(await c.query(`select 1 as x from work_orders where company_id = $1 and call_code = $2 and status in ('Issued','In progress')`, [req.companyId, o.call])).rows[0];
       const { call } = await validateWo(c, req.companyId!, o, 'new', hasOpenWo);
-      const code = await nextDocRef(c, req.companyId!, 'work_orders', 'WO', 1, 'code', 4);
+      code = await nextDocRef(c, req.companyId!, 'work_orders', 'WO', 1, 'code', 4);
       await c.query(
         `insert into work_orders (company_id, code, call_code, tech_code, sched, status, hours, instr, completed, notes, created)
          values ($1,$2,$3,nullif($4,''),nullif($5::text,'')::date,$6,$7,$8,nullif($9::text,'')::date,$10,$11)`,
@@ -463,8 +513,10 @@ service.post('/workorders', requireCan('service', 'trans'), async (req: AuthedRe
       await saveWoParts(c, req.companyId!, code, o.parts);
       await syncWoToCall(c, req, o, call, { code, call: o.call });
       await logEv(req.user!.id, req.user!.username, 'Work order created', `${code} ${o.status}`, req.companyId);
-      res.status(201).json({ code });
     });
+    const notify: string[] = [];
+    await svcNotifyCheck(req, o.call, notify); // WO save runs the same check against the call (4546)
+    res.status(201).json({ code, notify });
   } catch (e) { next(e); }
 });
 
@@ -483,8 +535,10 @@ service.post('/workorders/:code', requireCan('service', 'trans'), async (req: Au
       await saveWoParts(c, req.companyId!, base.code, o.parts);
       await syncWoToCall(c, req, o, call, { code: base.code, call: o.call });
       await logEv(req.user!.id, req.user!.username, 'Work order updated', `${base.code} ${o.status}`, req.companyId);
-      res.json({ code: base.code });
     });
+    const notify: string[] = [];
+    await svcNotifyCheck(req, o.call, notify); // 4546
+    res.json({ code: req.params.code, notify });
   } catch (e) { next(e); }
 });
 

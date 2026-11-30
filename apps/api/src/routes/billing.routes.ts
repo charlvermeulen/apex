@@ -1,4 +1,4 @@
-import { Router, type NextFunction, type Request, type Response } from 'express';
+﻿import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
@@ -20,7 +20,7 @@ const perLast = (per: string) => dayAdd(addMonths(per + '-01', 1), -1);
 const canMod = (mod: 'contracts' | 'cbilling') => requireCan(mod, 'maint');
 const canEnq = (mod: 'contracts' | 'cbilling') => requireCan(mod, 'enq');
 
-// ── periods ──
+// â”€â”€ periods â”€â”€
 
 billing.get('/billing/periods', canEnq('cbilling'), async (req: AuthedReq, res, next) => {
   try {
@@ -42,7 +42,7 @@ billing.post('/billing/periods', canMod('cbilling'), async (req: AuthedReq, res,
       const l = (await c.query(`select max(id) as l from billing_periods where company_id = $1`, [req.companyId])).rows[0].l as string | null;
       if (l && id !== addMonths(l + '-01', 1).slice(0, 7))
         throw new ApiError(400, `The next period must be ${addMonths(l + '-01', 1).slice(0, 7)}, straight after ${l}.`);
-      const chk = await checkPostingDate(c, req.companyId!, perLast(id));
+      const chk = await checkPostingDate(c, req.companyId!, perLast(id), req.user);
       if (chk) throw new ApiError(400, chk);
       await c.query(`insert into billing_periods (company_id, id, status) values ($1,$2,'open')`, [req.companyId, id]);
       await logEv(req.user!.id, req.user!.username, 'Billing period opened', id, req.companyId);
@@ -51,7 +51,7 @@ billing.post('/billing/periods', canMod('cbilling'), async (req: AuthedReq, res,
   } catch (e) { next(e); }
 });
 
-// meters with captured, unbilled readings (or none) — the blockers for closing (legacy 3627)
+// meters with captured, unbilled readings (or none) â€” the blockers for closing (legacy 3627)
 const periodBlockers = async (c: Client, companyId: string, per: string): Promise<string[]> => {
   const act = (await c.query(
     `select c.code as con, m.asset_code as asset, m.mtype as type, r.end_reading, r.billed
@@ -75,7 +75,7 @@ billing.post('/billing/periods/:id/close', canMod('cbilling'), async (req: Authe
       const earlier = (await c.query(`select id from billing_periods where company_id = $1 and id < $2 and status = 'open'`, [req.companyId, p.id])).rows as any[];
       if (earlier.length) throw new ApiError(400, `Close ${earlier.map((x) => x.id).sort()[0]} first. Periods close oldest first.`);
       const bl = await periodBlockers(c, req.companyId!, p.id);
-      if (bl.length) throw new ApiError(400, `Period ${p.id} cannot be closed yet:\n\n• ` + bl.join('\n• '));
+      if (bl.length) throw new ApiError(400, `Period ${p.id} cannot be closed yet:\n\nâ€¢ ` + bl.join('\nâ€¢ '));
       await c.query(`update billing_periods set status = 'closed', closed_at = $3, closed_by = $4 where company_id = $1 and id = $2`,
         [req.companyId, p.id, todayISO(), req.user!.username]);
       await logEv(req.user!.id, req.user!.username, 'Billing period closed', p.id, req.companyId);
@@ -104,7 +104,7 @@ billing.post('/billing/periods/:id/reopen', requireAuth, async (req: AuthedReq, 
   } catch (e) { next(e); }
 });
 
-// ── meters & readings ──
+// â”€â”€ meters & readings â”€â”€
 
 // meterOpening (3606): latest closed period's closing, else the meter's start reading
 const meterOpening = async (c: Client, companyId: string, code: string, meterNo: number, per: string, start: number): Promise<number> => {
@@ -190,13 +190,13 @@ billing.post('/billing/readings', canMod('cbilling'), async (req: AuthedReq, res
           [req.companyId, r.contract, r.meter, p.per, r.end]);
       }
       await logEv(req.user!.id, req.user!.username, 'Meter readings saved',
-        `${p.per} — ${p.readings.filter((r) => r.end != null).length} readings`, req.companyId);
+        `${p.per} â€” ${p.readings.filter((r) => r.end != null).length} readings`, req.companyId);
       res.json({ ok: true });
     });
   } catch (e) { next(e); }
 });
 
-// ── due list (dueList 3543) & run (runBilling 3563) ──
+// â”€â”€ due list (dueList 3543) & run (runBilling 3563) â”€â”€
 
 const dueList = async (c: Client, companyId: string, asAt: string) => {
   const per = asAt.slice(0, 7);
@@ -266,7 +266,7 @@ billing.post('/billing/run', canMod('cbilling'), async (req: AuthedReq, res, nex
   try {
     const p = runSchema.parse(req.body);
     await withTx(async (c) => {
-      const chk = await checkPostingDate(c, req.companyId!, p.date);
+      const chk = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (chk) throw new ApiError(400, chk);
       const per = p.date.slice(0, 7);
       const perRow = (await c.query('select id, status from billing_periods where company_id = $1 and id = $2', [req.companyId, per])).rows[0];
@@ -284,7 +284,7 @@ billing.post('/billing/run', canMod('cbilling'), async (req: AuthedReq, res, nex
         }));
         const meterLines = r.mitems.map((i: any) => ({
           kind: 'meter' as const, ctype: 'Meter Usage',
-          descr: `${i.meter.type} meter: ${i.u.pages.toLocaleString('en-ZA')} pages @ R ${i.u.rate.toFixed(4)} (${i.u.op} → ${i.u.end})`,
+          descr: `${i.meter.type} meter: ${i.u.pages.toLocaleString('en-ZA')} pages @ R ${i.u.rate.toFixed(4)} (${i.u.op} â†’ ${i.u.end})`,
           asset: i.meter.asset, from: perFirst(per), to: perLast(per), ex: i.u.amt,
           rev: i.meter.rev, cos: i.meter.cos ?? null,
         }));
@@ -316,7 +316,7 @@ billing.post('/billing/run', canMod('cbilling'), async (req: AuthedReq, res, nex
           `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
            values ($1,'cust',$2,$3,$4,'Contract Invoice',$5,$6,0,$7)`,
           [req.companyId, r.con.cust, p.date, no,
-            `Contract Invoice — ${r.con.code} (${[...new Set(lines.map((l) => l.ctype))].join(', ')})`, r.tot, jid]);
+            `Contract Invoice â€” ${r.con.code} (${[...new Set(lines.map((l) => l.ctype))].join(', ')})`, r.tot, jid]);
         for (const i of r.items)
           await c.query('update contract_lines set last_billed = $3 where company_id = $1 and contract_code = $2 and line_no = $4',
             [req.companyId, r.con.code, i.to, i.line.id]);
@@ -336,7 +336,7 @@ billing.post('/billing/run', canMod('cbilling'), async (req: AuthedReq, res, nex
   } catch (e) { next(e); }
 });
 
-// ── invoice list/detail (Billing History + customer Contract Invoices tab) ──
+// â”€â”€ invoice list/detail (Billing History + customer Contract Invoices tab) â”€â”€
 
 billing.get('/billing/invoices', invEnq, async (req: AuthedReq, res, next) => {
   try {

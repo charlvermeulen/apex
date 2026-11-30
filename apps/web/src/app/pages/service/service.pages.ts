@@ -186,9 +186,10 @@ export class SvCallsComponent {
     try {
       const code = this.edit()?.code ?? '';
       const r = this.edit()
-        ? await this.api.post<{ code: string }>('/calls/' + code, this.fm)
-        : await this.api.post<{ code: string }>('/calls', this.fm);
+        ? await this.api.post<{ code: string; notify?: string[] }>('/calls/' + code, this.fm)
+        : await this.api.post<{ code: string; notify?: string[] }>('/calls', this.fm);
       this.toast.show('Service call ' + r.code + ' saved.');
+      for (const n of r.notify || []) this.toast.show(n);
       this.edit.set(undefined);
       await this.reload();
     } catch (e) { this.err.set((e as ApiError).message); this.cdr.detectChanges(); }
@@ -485,9 +486,10 @@ export class SvWoComponent {
     try {
       const code = this.edit()?.code ?? '';
       const r = this.isEdit()
-        ? await this.api.post<{ code: string }>('/workorders/' + code, body)
-        : await this.api.post<{ code: string }>('/workorders', body);
+        ? await this.api.post<{ code: string; notify?: string[] }>('/workorders/' + code, body)
+        : await this.api.post<{ code: string; notify?: string[] }>('/workorders', body);
       this.toast.show('Work order ' + r.code + ' saved.');
+      for (const n of r.notify || []) this.toast.show(n);
       this.edit.set(undefined);
       await this.reload();
     } catch (e) { this.err.set((e as ApiError).message); this.cdr.detectChanges(); }
