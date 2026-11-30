@@ -2,6 +2,8 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { ZodError } from 'zod';
 import pg from 'pg';
+import { existsSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { auth } from './routes/auth.routes.js';
 import { users } from './routes/users.routes.js';
 import { companies } from './routes/companies.routes.js';
@@ -63,6 +65,17 @@ app.use((err: unknown, _req: AuthedReq, res: express.Response, _next: express.Ne
   console.error(err);
   res.status(500).json({ error: 'Something went wrong on the server.' });
 });
+
+// serve the built Angular app when it exists (single-service deploy); dev still proxies to :8788
+const dist = new URL('../../web/dist/web/browser/', import.meta.url);
+const spaIndex = new URL('index.html', dist);
+if (existsSync(spaIndex)) {
+  app.use(express.static(fileURLToPath(dist)));
+  app.use((req, res, next) => {          // SPA fallback — /api and GET only
+    if (req.method === 'GET' && !req.path.startsWith('/api')) return res.sendFile(fileURLToPath(spaIndex));
+    next();
+  });
+}
 
 const port = Number(process.env.PORT) || 8788;
 app.listen(port, () => console.log(`numera api on :${port}`));

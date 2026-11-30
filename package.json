@@ -4,9 +4,14 @@
   "workspaces": [
     "apps/*"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev:api": "npm run dev -w @numera/api",
     "dev:web": "npm run start -w @numera/web",
+    "build": "npm run build -w @numera/web",
+    "start": "npm run start -w @numera/api",
     "migrate": "npm run migrate -w @numera/api",
     "seed": "npm run seed -w @numera/api"
   }
