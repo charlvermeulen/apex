@@ -98,7 +98,7 @@ export class ShellComponent {
 
   // converted modules with the user's access route to their landing tab; others stay dimmed
   private CONVERTED: Record<string, string> = {
-    customers: '/customers/list', suppliers: '/suppliers/list', gl: '/gl/coa',
+    customers: '/customers/list', suppliers: '/suppliers/list', gl: '/gl/coa', banking: '/banking/accounts',
     inventory: '/inventory/items', procurement: '/procurement/pi',
     assets: '/assets/register', service: '/service/calls', contracts: '/contracts/list', cbilling: '/cbilling/run',
     vat: '/vat/dash', reports: '/reports/tb', paye: '/paye', taxcal: '/taxcal',
@@ -108,7 +108,7 @@ export class ShellComponent {
     return conv && this.auth.canMod()(m) ? conv : '';
   };
   iconFor = (m: string) => ({
-    customers: 'ti-users', suppliers: 'ti-truck', gl: 'ti-books', inventory: 'ti-box',
+    customers: 'ti-users', suppliers: 'ti-truck', gl: 'ti-books', banking: 'ti-building-bank', inventory: 'ti-box',
     procurement: 'ti-shopping-cart', assets: 'ti-box-several', service: 'ti-headset',
     contracts: 'ti-file-text', cbilling: 'ti-receipt-2', vat: 'ti-receipt-tax',
     paye: 'ti-id-badge', taxcal: 'ti-calendar', reports: 'ti-scale',

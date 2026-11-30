@@ -323,3 +323,129 @@ parties.delete('/sitypes/:code', requireCan('settings', 'sitypes'), async (req: 
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
+
+// ── rep tab endpoints (legacy cust/sup rep tabs 471–479 / 673–680, batch 9) ──
+
+async function rlist(companyId: string | undefined, kind: 'cust' | 'sup') {
+  const table = kind === 'cust' ? 'customers p' : 'suppliers p';
+  const bal = kind === 'cust'
+    ? `coalesce((select sum(pl.debit - pl.credit) from party_ledger pl where pl.company_id = p.company_id and pl.party_type = 'cust' and pl.party_code = p.code), 0)::float as balance`
+    : `coalesce((select sum(pl.credit - pl.debit) from party_ledger pl where pl.company_id = p.company_id and pl.party_type = 'sup' and pl.party_code = p.code), 0)::float as balance`;
+  const rows = (await q(
+    `select p.code, p.name, p.vat_no as "vatNo", p.terms,${kind === 'cust' ? ' p.credit_limit::float as "limit",' : ''}${bal}
+       from ${table} where p.company_id = $1 and p.active order by p.code`, [companyId])).rows;
+  return {
+    asAt: new Date().toISOString().slice(0, 10),
+    rows: rows.map((r: any) => ({ ...r, available: kind === 'cust' ? r2(r.limit - r.balance) : undefined })),
+    tot: {
+      limit: kind === 'cust' ? r2(rows.reduce((s: number, r: any) => s + r.limit, 0)) : undefined,
+      balance: r2(rows.reduce((s: number, r: any) => s + r.balance, 0)),
+      available: kind === 'cust' ? r2(rows.reduce((s: number, r: any) => s + (r.limit - r.balance), 0)) : undefined,
+    },
+  };
+}
+
+parties.get('/rlist/cust', requireCan('customers', 'rep'), async (req: AuthedReq, res, next) => {
+  try { res.json(await rlist(req.companyId, 'cust')); } catch (e) { next(e); }
+});
+parties.get('/rlist/sup', requireCan('suppliers', 'rep'), async (req: AuthedReq, res, next) => {
+  try { res.json(await rlist(req.companyId, 'sup')); } catch (e) { next(e); }
+});
+
+// Invoice & (credit/debit) note register — party_ledger doc rows (cust-rreg 473 / sup-rreg 675).
+// Legacy derived excl×15/115 from the inclusive total — the party_ledger totals are inclusive,
+// so the same derivation reproduces the demo static register exactly (84200 → 73217 + 10983).
+async function rreg(companyId: string | undefined, kind: 'cust' | 'sup', from: string, to: string) {
+  const pre = kind === 'cust' ? ['SI-', 'CN-'] : ['PI-', 'DN-'];
+  // invoices positive (credit-side for sup), CN/DN negative
+  const rows = (await q(
+    `select to_char(entry_date, 'YYYY-MM-DD') as date, party_code as "partyCode", ref,
+              debit::float as deb, credit::float as cre
+       from party_ledger
+      where company_id = $1 and party_type = $2
+        and (ref like $3::text or ref like $4::text)`,
+    [companyId, kind, pre[0] + '%', pre[1] + '%'])).rows;
+  const names = kind === 'cust'
+    ? new Map(((await q(`select code, name from customers where company_id = $1`, [companyId])).rows).map((n: any) => [n.code, n.name]))
+    : new Map(((await q(`select code, name from suppliers where company_id = $1`, [companyId])).rows).map((n: any) => [n.code, n.name]));
+  const signed = rows
+    .map((r: any) => {
+      // invoices post debits (cust) / credits (sup); CN/DN post the opposite side and come out negative
+      const inv = String(r.ref ?? '').startsWith(pre[0]);
+      const pos = r.ref && kind === 'cust' ? (inv ? r.deb : r.cre) : (inv ? r.cre : r.deb);
+      const total = r2(pos || 0);
+      const sgn = total < 0 ? -1 : 1;
+      const excl = r2(Math.abs(total) * 100 / 115); // legacy derive-from-total (84200 → 73217 + 10983)
+      const vat = r2(Math.abs(total) - excl);
+      return {
+        date: r.date, ref: r.ref, partyCode: r.partyCode, party: names.get(r.partyCode) ?? r.partyCode,
+        dtype: (r.ref ?? '').startsWith(pre[1]) ? (kind === 'cust' ? 'Credit Note' : 'Debit Note') : 'Invoice',
+        excl: sgn * excl, vat: sgn * vat, total: inv ? total : -total,
+      };
+    })
+    .filter((r: any) => (!from || r.date >= from) && (!to || r.date <= to))
+    .sort((a: any, b: any) => a.date < b.date ? 1 : a.date > b.date ? -1 : a.ref < b.ref ? 1 : -1);
+  return {
+    from, to,
+    rows: signed,
+    tot: {
+      excl: r2(signed.reduce((s: number, r: any) => s + r.excl, 0)),
+      vat: r2(signed.reduce((s: number, r: any) => s + r.vat, 0)),
+      total: r2(signed.reduce((s: number, r: any) => s + r.total, 0)),
+    },
+  };
+}
+
+parties.get('/rreg/cust', requireCan('customers', 'rep'), async (req: AuthedReq, res, next) => {
+  try { res.json(await rreg(req.companyId, 'cust', String(req.query.from || ''), String(req.query.to || ''))); } catch (e) { next(e); }
+});
+parties.get('/rreg/sup', requireCan('suppliers', 'rep'), async (req: AuthedReq, res, next) => {
+  try { res.json(await rreg(req.companyId, 'sup', String(req.query.from || ''), String(req.query.to || ''))); } catch (e) { next(e); }
+});
+
+// control rec — sub-ledger total vs GL control account (cust-rrec 479 / sup-rrec 680)
+async function rrec(companyId: string | undefined, kind: 'cust' | 'sup') {
+  const glCode = kind === 'cust' ? '6100' : '9000';
+  const sub = (await q(
+    kind === 'cust'
+      ? `select coalesce(sum(debit - credit), 0)::float as v from party_ledger where company_id = $1 and party_type = 'cust'`
+      : `select coalesce(sum(credit - debit), 0)::float as v from party_ledger where company_id = $1 and party_type = 'sup'`,
+    [companyId])).rows[0].v;
+  const gl = (await q(
+    `select (a.opening_balance + coalesce((select sum(l.debit - l.credit) from journal_lines l join journals j on j.id = l.journal_id
+      where l.company_id = a.company_id and l.account_code = a.code and j.status = 'Posted'), 0))::float as v
+       from accounts a where a.company_id = $1 and a.code = $2`, [companyId, glCode])).rows[0]?.v ?? 0;
+  return { kind, glCode, sub: r2(Number(sub)), gl: r2(Number(gl)), diff: r2(Number(sub) - Number(gl)) };
+}
+
+parties.get('/rrec/cust', requireCan('customers', 'rep'), async (req: AuthedReq, res, next) => {
+  try { res.json(await rrec(req.companyId, 'cust')); } catch (e) { next(e); }
+});
+parties.get('/rrec/sup', requireCan('suppliers', 'rep'), async (req: AuthedReq, res, next) => {
+  try { res.json(await rrec(req.companyId, 'sup')); } catch (e) { next(e); }
+});
+
+// Purchases & Input VAT by supplier (legacy sup-rpur 674 · s16(3) VAT Act) — party_ledger PI/DN rows
+// with the same derive-from-total treatment as the register (party_ledger totals are inclusive).
+parties.get('/rpur/sup', requireCan('suppliers', 'rep'), async (req: AuthedReq, res, next) => {
+  try {
+    const rows = (await q(
+      `select s.code, s.name, s.vat_no as "vatNo",
+              coalesce((select sum(pl.credit - pl.debit) from party_ledger pl
+                 where pl.company_id = s.company_id and pl.party_type = 'sup' and pl.party_code = s.code
+                   and (pl.ref like 'PI-%' or pl.ref like 'DN-%')), 0)::float as total
+         from suppliers s where s.company_id = $1 and s.active order by s.code`, [req.companyId])).rows;
+    const out = rows.map((r: any) => {
+      const excl = r2(Math.abs(r.total) * 100 / 115);
+      return { ...r, excl, vat: r2(Math.abs(r.total) - excl) };
+    });
+    res.json({
+      rows: out,
+      tot: {
+        excl: r2(out.reduce((s: number, r: any) => s + r.excl, 0)),
+        vat: r2(out.reduce((s: number, r: any) => s + r.vat, 0)),
+        total: r2(out.reduce((s: number, r: any) => s + r.total, 0)),
+      },
+    });
+  } catch (e) { next(e); }
+});

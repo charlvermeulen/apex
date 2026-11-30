@@ -12,6 +12,7 @@ await db.query(`truncate table
   billing_periods, contract_meters, contract_lines, contracts, employees,
   vat_periods,
   meter_types, contract_types, assets,
+  bank_txns, bank_accounts,
   financial_years, accounts, user_company_access, email_settings, app_settings,
   companies, users
   restart identity cascade`);

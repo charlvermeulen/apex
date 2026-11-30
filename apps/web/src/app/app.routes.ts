@@ -7,7 +7,9 @@ import { ChangePasswordComponent } from './pages/change-password.component';
 import { ShellComponent } from './pages/shell.component';
 import { DashboardComponent } from './pages/dashboard.component';
 import { GlCoaComponent } from './pages/gl/gl-coa.component';
-import { GlJnlComponent, GlJbatchComponent, GlEnqComponent, GlJenqComponent } from './pages/gl/gl.pages';
+import { GlJnlComponent, GlJbatchComponent, GlEnqComponent, GlJenqComponent, CbbComponent } from './pages/gl/gl.pages';
+import { BankAccsComponent, BankReconComponent, BankTxnComponent } from './pages/banking/banking.pages';
+import { PartyRlistComponent, PartyRregComponent, PartyRageComponent, PartyRrecComponent, PartyRpurComponent } from './pages/parties-rep.pages';
 import {
   CustListComponent, CustAddComponent,
 } from './pages/customers/customers.pages';
@@ -42,6 +44,10 @@ const custTabs: ModTab[] = [
   { label: 'Account Enquiry', path: '/customers/enq', sec: 'enq', icon: 'ti-zoom-money' },
   { label: 'Aged Debtors', path: '/customers/aged', sec: 'enq', icon: 'ti-clock-hour-4' },
   { label: 'Customer Statements', path: '/customers/stmt', sec: 'rep', icon: 'ti-mail-forward' },
+  { label: 'Customer Listing', path: '/customers/rlist', sec: 'rep', icon: 'ti-list' },
+  { label: 'Sales Invoice & CN Register', path: '/customers/rreg', sec: 'rep', icon: 'ti-files' },
+  { label: 'Age Analysis', path: '/customers/rage', sec: 'rep', icon: 'ti-clock-hour-4' },
+  { label: 'Debtors Control Rec', path: '/customers/rrec', sec: 'rep', icon: 'ti-scale' },
   { label: 'Contract Invoices', path: '/customers/cinvc', sec: 'trans', icon: 'ti-file-certificate' },
 ];
 const supTabs: ModTab[] = [
@@ -50,6 +56,11 @@ const supTabs: ModTab[] = [
   { label: 'Supplier Journals', path: '/suppliers/jnl', sec: 'trans', icon: 'ti-book' },
   { label: 'Account Enquiry', path: '/suppliers/enq', sec: 'enq', icon: 'ti-zoom-money' },
   { label: 'Aged Creditors', path: '/suppliers/aged', sec: 'enq', icon: 'ti-clock-hour-4' },
+  { label: 'Supplier Listing', path: '/suppliers/rlist', sec: 'rep', icon: 'ti-list' },
+  { label: 'Purchases & Input VAT', path: '/suppliers/rpur', sec: 'rep', icon: 'ti-receipt-tax' },
+  { label: 'Invoice & DN Register', path: '/suppliers/rreg', sec: 'rep', icon: 'ti-files' },
+  { label: 'Age Analysis', path: '/suppliers/rage', sec: 'rep', icon: 'ti-clock-hour-4' },
+  { label: 'Creditors Control Rec', path: '/suppliers/rrec', sec: 'rep', icon: 'ti-scale' },
 ];
 const invTabs: ModTab[] = [
   { label: 'Inventory Items', path: '/inventory/items', sec: 'maint', icon: 'ti-box' },
@@ -64,6 +75,7 @@ const glTabs: ModTab[] = [
   { label: 'Chart of Accounts', path: '/gl/coa', sec: 'maint', icon: 'ti-books' },
   { label: 'General Journal', path: '/gl/jnl', sec: 'trans', icon: 'ti-book' },
   { label: 'New Journal Entry', path: '/gl/jnl/new', sec: 'trans', icon: 'ti-plus' },
+  { label: 'Cashbook Batches', path: '/gl/cbatch', sec: 'trans', icon: 'ti-cash-banknote' },
   { label: 'Journal Batches', path: '/gl/jbatch', sec: 'trans', icon: 'ti-books' },
   { label: 'Account Enquiry', path: '/gl/enq', sec: 'enq', icon: 'ti-zoom-money' },
   { label: 'Journal Enquiry', path: '/gl/jenq', sec: 'enq', icon: 'ti-list' },
@@ -98,6 +110,12 @@ const vatTabs: ModTab[] = [
   { label: 'Dashboard', path: '/vat/dash', sec: 'maint', icon: 'ti-dashboard' },
   { label: 'Detail', path: '/vat/detail', sec: 'maint', icon: 'ti-list-details' },
   { label: 'VAT Periods', path: '/vat/periods', sec: 'maint', icon: 'ti-calendar' },
+];
+// legacy banking module (page-banking 1099) has no section bar either
+const bankingTabs: ModTab[] = [
+  { label: 'Accounts', path: '/banking/accounts', sec: 'maint', icon: 'ti-building-bank' },
+  { label: 'Bank Reconciliation', path: '/banking/recon', sec: 'maint', icon: 'ti-refresh' },
+  { label: 'Transactions', path: '/banking/txn', sec: 'maint', icon: 'ti-arrows-right-left' },
 ];
 
 // legacy reports groups (REP_GROUP 1890) drive the section bar; Tax Computation arrives with PAYE
@@ -151,6 +169,7 @@ export const routes: Routes = [
           { path: 'jnl', component: GlJnlComponent, data: { mod: 'gl', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'jnl/new', component: GlJnlComponent, data: { mod: 'gl', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'jbatch', component: GlJbatchComponent, data: { mod: 'gl', sec: 'trans' }, canActivate: [canSecGuard] },
+          { path: 'cbatch', component: CbbComponent, data: { mod: 'gl', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'enq', component: GlEnqComponent, data: { mod: 'gl', sec: 'enq' }, canActivate: [canSecGuard] },
           { path: 'jenq', component: GlJenqComponent, data: { mod: 'gl', sec: 'enq' }, canActivate: [canSecGuard] },
         ],
@@ -171,6 +190,10 @@ export const routes: Routes = [
           { path: 'enq', component: CustEnqComponent, data: { mod: 'customers', sec: 'enq' }, canActivate: [canSecGuard] },
           { path: 'aged', component: AgedComponent, data: { mod: 'customers', sec: 'enq', kind: 'cust' }, canActivate: [canSecGuard] },
           { path: 'stmt', component: StmtsComponent, data: { mod: 'customers', sec: 'rep' }, canActivate: [canSecGuard] },
+          { path: 'rlist', component: PartyRlistComponent, data: { mod: 'customers', sec: 'rep', kind: 'cust' }, canActivate: [canSecGuard] },
+          { path: 'rreg', component: PartyRregComponent, data: { mod: 'customers', sec: 'rep', kind: 'cust' }, canActivate: [canSecGuard] },
+          { path: 'rage', component: PartyRageComponent, data: { mod: 'customers', sec: 'rep', kind: 'cust' }, canActivate: [canSecGuard] },
+          { path: 'rrec', component: PartyRrecComponent, data: { mod: 'customers', sec: 'rep', kind: 'cust' }, canActivate: [canSecGuard] },
           { path: 'cinvc', component: CustCinvComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
         ],
       },
@@ -185,6 +208,22 @@ export const routes: Routes = [
           { path: 'jnl', component: SupJnlComponent, data: { mod: 'suppliers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'enq', component: SupEnqComponent, data: { mod: 'suppliers', sec: 'enq' }, canActivate: [canSecGuard] },
           { path: 'aged', component: AgedComponent, data: { mod: 'suppliers', sec: 'enq', kind: 'sup' }, canActivate: [canSecGuard] },
+          { path: 'rlist', component: PartyRlistComponent, data: { mod: 'suppliers', sec: 'rep', kind: 'sup' }, canActivate: [canSecGuard] },
+          { path: 'rpur', component: PartyRpurComponent, data: { mod: 'suppliers', sec: 'rep', kind: 'sup' }, canActivate: [canSecGuard] },
+          { path: 'rreg', component: PartyRregComponent, data: { mod: 'suppliers', sec: 'rep', kind: 'sup' }, canActivate: [canSecGuard] },
+          { path: 'rage', component: PartyRageComponent, data: { mod: 'suppliers', sec: 'rep', kind: 'sup' }, canActivate: [canSecGuard] },
+          { path: 'rrec', component: PartyRrecComponent, data: { mod: 'suppliers', sec: 'rep', kind: 'sup' }, canActivate: [canSecGuard] },
+        ],
+      },
+      {
+        path: 'banking', component: ModTabsComponent,
+        data: { mod: 'banking', title: 'Banking', sub: 'Bank accounts, reconciliation & transactions', tabs: bankingTabs },
+        canActivate: [canSecGuard],
+        children: [
+          { path: '', pathMatch: 'full', redirectTo: 'accounts' },
+          { path: 'accounts', component: BankAccsComponent, data: { mod: 'banking', sec: 'maint' }, canActivate: [canSecGuard] },
+          { path: 'recon', component: BankReconComponent, data: { mod: 'banking', sec: 'maint' }, canActivate: [canSecGuard] },
+          { path: 'txn', component: BankTxnComponent, data: { mod: 'banking', sec: 'maint' }, canActivate: [canSecGuard] },
         ],
       },
       {

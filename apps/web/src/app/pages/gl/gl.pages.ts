@@ -10,7 +10,7 @@ const r2v = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 // â”€â”€ line importer (legacy IMP 2306/2309 + parseDelim 2327 + previewImport 2441 + applyBatchLines 2470) â”€â”€
 interface ImpLine { acc: string; nar: string; dr: number; cr: number; e: string[] }
 
-const parseDelim = (text: string): string[][] => {
+export const parseDelim = (text: string): string[][] => { // exported for the cashbook + banking importers
   const ls = text.replace(/\r/g, '').split('\n').filter((l) => l.trim() !== '');
   if (!ls.length) return [];
   const first = ls[0], cnt = (d: string) => first.split(d).length - 1;
@@ -25,13 +25,13 @@ const parseDelim = (text: string): string[][] => {
     out.push(cur); return out.map((x) => x.trim());
   });
 };
-const parseNum = (v: string): number => {
+export const parseNum = (v: string): number => {
   let s = String(v ?? '').replace(/R|\s/g, ''); if (s === '') return 0;
   if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, ''); else if (s.includes(',')) s = s.replace(',', '.');
   return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 };
 // matchList 2341 â€” account column matches on 'code â€” name' strings, code prefix first
-const matchAcc = (t: string, accs: Acct[]): Acct | null => {
+export const matchAcc = (t: string, accs: Acct[]): Acct | null => {
   t = (t || '').trim(); if (!t) return null; const l = t.toLowerCase();
   const lbl = (a: Acct) => a.code + ' â€” ' + a.name;
   let m = accs.filter((a) => lbl(a).toLowerCase() === l); if (m.length === 1) return m[0];
@@ -454,3 +454,233 @@ export class GlJenqComponent {
   };
 }
 
+// cashbook batch importer + component appended at end of file (batch 9, CbbComponent)
+
+
+interface CxLine { date: string; type: 'rcp' | 'pay'; ref: string; nar: string; acc: string; vat: '15' | '0'; amt: number }
+interface BankOpt { gl_code: string; label: string; bal: number }
+interface CxBatch { id: string; ref: string; date: string; description: string; status: string; bank: string; lines: number; net: number }
+
+const CX_IMP_COLS = ['Date', 'Type (Receipt/Payment)', 'Reference', 'Description', 'Contra Account', 'VAT (15 or 0)', 'Amount (Incl. VAT)'];
+const CX_IMP_HELP = 'Columns: Date, Type (Receipt/Payment), Reference, Description, Contra Account (code or name), VAT (15 or 0), Amount (Inclusive of VAT).';
+
+@Component({
+  selector: 'app-cx-import', imports: [FormsModule],
+  template: `
+  @if (key()) {
+    <div class="modal-bg" style="display:block" (click)="close()">
+      <div class="modal" style="width:780px" (click)="$event.stopPropagation()">
+        <div class="modal-hdr"><div class="modal-ttl">Import cashbook batch lines</div><button class="modal-close" (click)="close()">✕</button></div>
+        <div style="font-size:12px;color:var(--tx2);margin-bottom:12px">{{CX_IMP_HELP}} Use a header row; comma, semicolon and tab-separated data all work.</div>
+        <div class="fg" style="margin-bottom:12px"><label>Choose a CSV file…</label>
+          <input type="file" accept=".csv,text/csv" (change)="file($any($event.target))"></div>
+        <div class="fg" style="margin-bottom:12px"><label>…or paste rows copied from Excel / CSV</label>
+          <textarea [ngModel]="txt()" (ngModelChange)="txt.set($event); preview()" rows="4" style="font-family:monospace;font-size:12px"></textarea></div>
+        <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-bottom:12px"><input type="checkbox" [(ngModel)]="replace" style="width:auto"> Replace existing lines</label>
+        @if (prev().length) {
+          <div style="font-size:13px;margin-bottom:8px"><strong>{{valid()}}</strong> valid, <strong style="color:var(--dn)">{{prev().length - valid()}}</strong> with errors{{sum()}}
+            {{prev().length - valid() ? ' — rows with errors will be skipped.' : ''}}</div>
+          <div style="max-height:220px;overflow:auto;margin-bottom:12px"><table><thead><tr><th style="width:36px">#</th><th>Row</th><th>Status</th></tr></thead><tbody>
+            @for (p of prev(); track $index) { <tr><td>{{$index + 1}}</td><td>{{p.raw}}</td>
+              <td>@if (p.e.length) { <span class="chip c-dn">{{p.e.join('; ')}}</span> } @else { <span class="chip c-ok">OK</span> }</td></tr> }
+          </tbody></table></div>
+        } @else { <div style="font-size:12px;color:var(--txm);margin-bottom:12px">Choose a file or paste rows to preview them here.</div> }
+        <div class="btn-grp"><button class="btn btn-p" (click)="apply()" [disabled]="!valid()">Import {{valid()}} line{{valid() === 1 ? '' : 's'}}</button>
+          <button class="btn btn-s" (click)="close()">Cancel</button>
+          <button class="btn btn-s" type="button" (click)="template()">Download template</button></div>
+      </div></div>
+  }`,
+})
+export class CxImportComponent {
+  accs = input.required<Acct[]>();
+  replace = false;
+  key = signal(false);
+  txt = signal('');
+  done: ((lines: CxLine[]) => void) | null = null;
+  private prevS = signal<{ raw: string; e: string[]; line?: CxLine }[]>([]);
+  prev = this.prevS.asReadonly();
+  valid = () => this.prevS().filter((p) => !p.e.length).length;
+  replaces = () => this.replace;
+  CX_IMP_HELP = CX_IMP_HELP;
+  private toast = inject(ToastService);
+
+  open(onDone: (lines: CxLine[]) => void) { this.key.set(true); this.txt.set(''); this.prevS.set([]); this.replace = false; this.done = onDone; }
+  close() { this.key.set(false); }
+  file(inp: HTMLInputElement) {
+    const f = inp.files?.[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => { this.txt.set(String(r.result).replace(/^﻿/, '')); this.preview(); };
+    r.readAsText(f);
+  }
+  template() {
+    const q = (c: string) => /[",;\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c;
+    const csv = '﻿' + [CX_IMP_COLS,
+      ['2025-03-31', 'Receipt', 'CHQ-001', 'Rent received', '4010 — Rent & Occupancy', '0', '24000.00'],
+      ['2025-03-31', 'Payment', 'CHQ-002', 'Stationery purchased', '4050 — Office Supplies', '15', '1250.00'],
+    ].map((r) => r.map(String).map(q).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'cashbook_batch_template.csv'; document.body.appendChild(a); a.click(); a.remove();
+  }
+  sum(): string {
+    const ok = this.prevS().filter((p) => !p.e.length).map((p) => p.line!);
+    const rc = ok.filter((l) => l.type === 'rcp').reduce((t, l) => t + l.amt, 0);
+    const pa = ok.filter((l) => l.type === 'pay').reduce((t, l) => t + l.amt, 0);
+    return ` · Receipts ${fmtR(rc)} · Payments ${fmtR(pa)}`;
+  }
+  preview() {
+    if (!this.txt().trim()) { this.prevS.set([]); return; }
+    let rows = parseDelim(this.txt());
+    if (rows.length && rows[0][0].toLowerCase().startsWith('date')) rows = rows.slice(1);
+    const out: { raw: string; e: string[]; line?: CxLine }[] = [];
+    rows.slice(0, 500).forEach((r) => {
+      const e: string[] = [];
+      const date = /^\d{4}-\d{2}-\d{2}$/.test((r[0] || '').trim()) ? (r[0] || '').trim() : '';
+      if (!date) e.push('Invalid date "' + (r[0] || '') + '"');
+      const ty = (r[1] || '').toLowerCase(); let type: CxLine['type'] | null = null;
+      if (/^(r|rc|receipt)/.test(ty)) type = 'rcp'; else if (/^(p|pay)/.test(ty)) type = 'pay'; else e.push('Type must be Receipt or Payment');
+      const nar = (r[3] || '').trim(); if (!nar) e.push('Description required');
+      const contra = matchAcc(r[4], this.accs().filter((a) => !a.code.startsWith('1'))); // legacy lineHtml 'cx': contra excludes '10' sales accounts
+      if (!contra) e.push('Unknown contra account "' + (r[4] || '') + '"');
+      const vt = (r[5] || '').toLowerCase().replace('%', ''); let vat: '15' | '0' | null = null;
+      if (['15', 'std', 'standard'].includes(vt)) vat = '15'; else if (['0', '', 'none', 'no vat', 'zero', 'exempt'].includes(vt)) vat = '0'; else e.push('VAT must be 15 or 0');
+      const amt = parseNum(r[6]); if (!(amt > 0)) e.push('Amount must be greater than 0');
+      const line: CxLine = { date, type: type ?? 'rcp', ref: (r[2] || '').trim(), nar, acc: contra?.code ?? '', vat: vat ?? '0', amt: amt > 0 ? amt : 0 };
+      out.push({ raw: r.join(' | '), e, line: e.length ? undefined : line });
+    });
+    this.prevS.set(out);
+  }
+  apply() {
+    const lines = this.prevS().filter((p) => !p.e.length).map((p) => p.line!);
+    if (!lines.length) return;
+    this.done?.(lines);
+    this.toast.show('Imported ' + lines.length + ' line' + (lines.length === 1 ? '' : 's') + '. Review the lines, then post.');
+    this.key.set(false);
+  }
+}
+
+@Component({
+  selector: 'app-gl-cbb', imports: [FormsModule, CxImportComponent],
+  template: `
+  @if (!newing()) {
+    <div class="card">
+      <div class="notice"><i class="ti ti-info-circle"></i> Capture bank receipts and payments in bulk for one bank account. Standard-rated lines include VAT at 15/115 — output VAT on receipts, input VAT on payments. Posts to the bank account against each contra account.</div>
+      <div style="display:flex;justify-content:flex-end;margin-bottom:10px">
+        <button class="btn btn-p" (click)="newBatch()"><i class="ti ti-plus"></i> New Cashbook Batch</button></div>
+      <table><thead><tr><th>Batch Ref</th><th>Date</th><th>Description</th><th class="tr">Lines</th><th class="tr">Net Movement</th><th>Status</th><th style="width:120px">Action</th></tr></thead>
+      <tbody>
+        @for (b of list(); track b.id) {
+          <tr><td>{{b.ref}}</td><td>{{dayMon(b.date)}}</td><td>{{b.description}}</td><td class="tr">{{b.lines}}</td><td class="tr">{{fmtR(b.net)}}</td>
+            <td><span class="chip" [class.c-ok]="b.status === 'Posted'" [class.c-wn]="b.status !== 'Posted'">{{b.status}}</span></td>
+            <td>@if (b.status === 'Open') { <button class="btn btn-s btn-sm" (click)="post(b)">Post</button> }</td></tr>
+        } @empty { <tr><td colspan="7" style="text-align:center;color:var(--txm)">No batches yet.</td></tr> }
+      </tbody></table>
+      <div class="form-err" [style.display]="err() ? 'block' : 'none'">{{err()}}</div>
+    </div>
+  } @else {
+    <div class="card">
+      <div class="card-title">New Cashbook Batch</div>
+      <div class="fr3">
+        <div class="fg"><label>Batch Ref</label><input value="Auto (CBB-…)" disabled></div>
+        <div class="fg"><label>Batch Date *</label><input type="date" [(ngModel)]="f.date"></div>
+        <div class="fg"><label>Description *</label><input [(ngModel)]="f.desc" maxlength="200" placeholder="e.g. March month-end adjustments"></div></div>
+      <div class="fr">
+        <div class="fg"><label>Bank Account *</label><select [(ngModel)]="f.bank" (ngModelChange)="calc()">
+          <option value="">— Select —</option>
+          @for (b of banks(); track b.gl_code) { <option [value]="b.gl_code">{{b.label}}</option> }</select></div>
+        <div class="fg"><label>Batch Type</label><select [(ngModel)]="f.btype">
+          <option>Mixed (receipts and payments)</option><option>Receipts only</option><option>Payments only</option></select></div></div>
+      <table style="margin-top:10px"><thead><tr><th>Date</th><th>Type</th><th>Reference</th><th>Description</th><th>Contra Account</th><th>VAT</th><th class="tr">Amount (Incl.)</th></tr></thead>
+      <tbody>
+        @for (l of lines(); track $index; let i = $index) {
+          <tr>
+            <td><input type="date" [(ngModel)]="l.date" (ngModelChange)="calc()"></td>
+            <td><select [(ngModel)]="l.type" (ngModelChange)="calc()">
+              <option value="rcp">Receipt</option><option value="pay">Payment</option></select></td>
+            <td><input [(ngModel)]="l.ref" maxlength="40"></td>
+            <td><input [(ngModel)]="l.nar" maxlength="200"></td>
+            <td><select style="min-width:220px" [(ngModel)]="l.acc">
+              <option value="">Select contra…</option>
+              @for (a of contraAccs(); track a.code) { <option [value]="a.code">{{a.code}} — {{a.name}}</option> }</select></td>
+            <td><select [(ngModel)]="l.vat" (ngModelChange)="calc()"><option value="15">Std 15%</option><option value="0">No VAT</option></select></td>
+            <td><input type="number" style="width:130px" min="0" step="0.01" [(ngModel)]="l.amt" (ngModelChange)="calc()"></td>
+            <td><button class="btn btn-s btn-sm" type="button" (click)="rm(i)">✕</button></td></tr>
+        }
+      </tbody></table>
+      <button class="btn btn-s btn-sm" style="margin-top:8px" (click)="add()"><i class="ti ti-plus"></i> Add line</button>
+      <button class="btn btn-s btn-sm" style="margin-top:8px" (click)="import()"><i class="ti ti-file-import"></i> Import lines</button>
+      <div class="g3" style="margin-top:14px">
+        <div class="stat-card"><div class="stat-lbl">Receipts / Payments</div><div class="stat-val">{{fmtR(rc())}} / {{fmtR(pa())}}</div>
+          <div class="stat-sub">Net {{net() < 0 ? '−' : ''}}{{fmtR(Math.abs(net()))}}</div></div>
+        <div class="stat-card"><div class="stat-lbl">Projected bank balance</div>
+          <div class="stat-val" [style.color]="proj() < 0 ? 'var(--dn)' : ''">{{fmtR(proj())}}</div>
+          <div class="stat-sub">From {{fmtR(bankBal())}}</div></div>
+        <div class="stat-card"><div class="stat-lbl">VAT in batch</div><div class="stat-val">Out {{fmtR(vo())}} · In {{fmtR(vi())}}</div>
+          <div class="stat-sub">Output on receipts · input on payments</div></div></div>
+      <div class="form-err" [style.display]="err() ? 'block' : 'none'">{{err()}}</div>
+      <div class="btn-grp"><button class="btn btn-p" (click)="save('Posted')" [disabled]="busy()"><i class="ti ti-check"></i> Post Batch</button>
+        <button class="btn btn-s" (click)="save('Open')" [disabled]="busy()"><i class="ti ti-device-floppy"></i> Save as Open</button>
+        <button class="btn btn-s" (click)="cancel()">Cancel</button></div>
+      <app-cx-import [accs]="accs()" />
+    </div>
+  }`,
+})
+export class CbbComponent {
+  fmtR = fmtR; dayMon = stkDate; Math = Math;
+  private api = inject(ApiService);
+  private toast = inject(ToastService);
+  private cdr = inject(ChangeDetectorRef);
+  imp = viewChild(CxImportComponent);
+  import() { this.imp()?.open((lines) => this.applyImported(lines)); }
+  applyImported(lines: CxLine[]) {
+    const keep = this.imp()!.replaces() ? [] : this.lines().filter((l) => l.acc || l.nar || Number(l.amt) > 0);
+    this.lines.set([...keep, ...lines]);
+    if (!this.lines().length) this.add();
+    this.cdr.detectChanges();
+  }
+  list = signal<CxBatch[]>([]);
+  banks = signal<BankOpt[]>([]);
+  accs = signal<Acct[]>([]);
+  newing = signal(false); busy = signal(false); err = signal('');
+  lines = signal<CxLine[]>([]);
+  f = { date: todayIso(), desc: '', bank: '', btype: 'Mixed (receipts and payments)' };
+
+  constructor() { void this.reload(); }
+  async reload() {
+    const [l, b, a] = await Promise.all([
+      this.api.get<CxBatch[]>('/banking/batches'),
+      this.api.get<BankOpt[]>('/banking/figures'),
+      this.api.get<Acct[]>('/gl/accounts'),
+    ]);
+    this.list.set(l); this.banks.set(b); this.accs.set(a); this.cdr.detectChanges();
+  }
+  contraAccs = () => this.accs().filter((a) => !a.code.startsWith('1')); // legacy lineHtml 'cx' filter
+  bankBal = () => this.banks().find((b) => b.gl_code === this.f.bank)?.bal ?? 0;
+  add() { this.lines.update((x) => [...x, { date: todayIso(), type: 'rcp' as const, ref: '', nar: '', acc: '', vat: '15' as const, amt: 0 }]); }
+  rm(i: number) { this.lines.update((x) => x.filter((_, j) => j !== i)); if (!this.lines().length) this.add(); this.calc(); }
+  calc() { this.cdr.detectChanges(); }
+  private split = (type: 'rcp' | 'pay') => this.lines().filter((l) => l.type === type).reduce((s, l) => s + Number(l.amt), 0);
+  rc = () => this.split('rcp'); pa = () => this.split('pay');
+  net = () => this.rc() - this.pa();
+  proj = () => this.bankBal() + this.net();
+  vo = () => this.lines().filter((l) => l.type === 'rcp' && l.vat === '15').reduce((s, l) => s + Number(l.amt) * 15 / 115, 0);
+  vi = () => this.lines().filter((l) => l.type === 'pay' && l.vat === '15').reduce((s, l) => s + Number(l.amt) * 15 / 115, 0);
+  newBatch() { this.f = { date: todayIso(), desc: '', bank: '', btype: 'Mixed (receipts and payments)' }; this.lines.set([]); this.add(); this.err.set(''); this.newing.set(true); this.cdr.detectChanges(); }
+  cancel() { this.newing.set(false); this.cdr.detectChanges(); }
+
+  async save(status: 'Posted' | 'Open') {
+    this.err.set('');
+    try {
+      const r = await this.api.post<{ ref: string }>('/banking/batches', {
+        date: this.f.date, desc: this.f.desc, bank: this.f.bank, status,
+        lines: this.lines().filter((l) => l.amt > 0).map((l) => ({ date: l.date, type: l.type, ref: l.ref, nar: l.nar, acc: l.acc, vat: l.vat, amt: Number(l.amt) || 0 })),
+      });
+      this.toast.show('Batch ' + r.ref + (status === 'Posted' ? ' posted.' : ' saved open.'));
+      this.newing.set(false); await this.reload();
+    } catch (e) { this.err.set((e as ApiError).message); this.cdr.detectChanges(); }
+  }
+  async post(b: CxBatch) {
+    this.err.set('');
+    try { await this.api.patch('/banking/batches/' + b.id + '/post', {}); this.toast.show('Batch ' + b.ref + ' posted.'); await this.reload(); }
+    catch (e) { this.err.set((e as ApiError).message); this.cdr.detectChanges(); }
+  }
+}

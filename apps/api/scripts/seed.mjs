@@ -228,8 +228,42 @@ const seed = async () => {
            values ($1,$2,$3,$4,$5,$6,$7)`, [co.id, c.id, mn, asset, mtype, rate, start]);
     }
     await db.query(`insert into billing_periods (company_id, id, status) values ($1,'2025-03','open')`, [co.id]);
+
+    // ── batch 9: banking — bank accounts + FNB statement lines (legacy page-banking demo) ──
+    // Statement lines end at 346,200 so the recon panel reproduces the legacy demo card:
+    // stmt 346 200 + outstanding deposits 84 200 − cheques 18 400 = book (GL 6000) 412 000, diff 0.
+    const BNK = [
+      { gl: '6000', name: 'FNB Current Account', bank: 'FNB — First National Bank', acc: '62012345678', br: '250655', type: 'Current', open: 0, lr: '2025-03-31' },
+      { gl: '6010', name: 'Nedbank Savings', bank: 'Nedbank', acc: '1012345678', br: '198765', type: 'Savings', open: 95200, lr: '2025-03-31' },
+    ];
+    for (const b of BNK)
+      await db.query(
+        `insert into bank_accounts (company_id, gl_code, name, bank_name, acc_no, branch_code, atype, stmt_open, last_recon_date, last_recon_by)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Nomsa Sithole')`,
+        [co.id, b.gl, b.name, b.bank, b.acc, b.br, b.type, b.open, b.lr]);
+    const fnb = (await db.query(`select id from bank_accounts where company_id=$1 and gl_code='6000'`, [co.id])).rows[0].id;
+    // [date, descr, ref, dr, cr, matched]
+    const FNB_TX = [
+      ['2025-03-18', 'MTN Group — INV SI-2025-039', '', 0, 210000, true],
+      ['2025-03-20', 'Payroll — March 2025', '', 50040, 0, true],
+      ['2025-03-21', 'Direct deposit — Shoprite Holdings', '', 0, 84200, false],
+      ['2025-03-22', 'Bidvest Facilities — Rent', '', 24000, 0, true],
+      ['2025-03-25', 'Cheque #4412 — Bidvest Facilities', '', 18400, 0, false],
+    ];
+    // running balance ends at 346 200 — walk backwards to find the opening balance
+    let net = 0;
+    FNB_TX.forEach((t) => { net += t[4] - t[3]; });
+    let bal = 346200 - net;
+    for (const [d, ds, rf, dr, cr, mt] of FNB_TX) {
+      bal += cr - dr;
+      await db.query(
+        `insert into bank_txns (company_id, bank_id, tdate, descr, ref, dr, cr, balance, matched)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [co.id, fnb, d, ds, rf, dr, cr, bal, mt]);
+    }
+
     await db.query('commit');
-    console.log('seeded: 4 demo users, Demo Company (Pty) Ltd + COA + 3 FYs + batch 2/3 demo data');
+    console.log('seeded: 4 demo users, Demo Company (Pty) Ltd + COA + 3 FYs + batch 2/3/9 demo data');
   } catch (e) {
     await db.query('rollback');
     throw e;
