@@ -5,8 +5,8 @@ import { ApiError, AuthedReq, logEv, requireAuth, requireCan, requireCanEither }
 
 // report read access on list endpoints: legacy reports rendered POs/GRNs/sinvs from DATA (viewer OK)
 const readRep = requireCanEither(['procurement', 'trans'], ['reports', 'rep']);
-import { checkPostingDate, fmtD, nextDocRef, postJournal, r2, withTx, type Client } from '../posting.js';
-import { fyIdFor, postSubJournal, subJnlSchema } from './sales.routes.js';
+import { checkPostingDate, fmtD, nextDocRef, postJournal, r2, withTx, type Client, postPartyLedger } from '../posting.js';
+import { fyIdFor, postSubJournal, subJnlSchema, pbLineSchema, savePartyBatch } from './sales.routes.js';
 import { sendAndLog } from '../mailer.js';
 
 export const purchases = Router();
@@ -210,7 +210,45 @@ purchases.get('/sup-journals', requireCan('suppliers', 'enq'), async (req: Authe
               case when p.credit > 0 then 'Credit' else 'Debit' end as type, greatest(p.debit, p.credit)::float as amount
          from journals j join party_ledger p on p.journal_id = j.id
            left join suppliers sp on sp.company_id = j.company_id and sp.code = p.party_code
-        where j.company_id = $1 and j.src_type = 'supplier_journal' order by j.journal_date desc, j.ref desc`, [req.companyId])).rows);
+        where j.company_id = $1 and j.src_type in ('supplier_journal','sup_jbatch') order by j.journal_date desc, j.ref desc`, [req.companyId])).rows);
+  } catch (e) { next(e); }
+});
+
+// ── Supplier Journal Batches (legacy BATCH sb 2227–2296) — shared helper from sales.routes.ts ──
+
+purchases.post('/sup-jbatches', requireCan('suppliers', 'trans'), async (req: AuthedReq, res, next) => {
+  try {
+    const p = z.object({ date: z.string(), desc: z.string().trim(), status: z.enum(['Posted', 'Open']), lines: z.array(pbLineSchema).min(1) }).parse(req.body);
+    const r = await withTx((c) => savePartyBatch(c, req, 'sup', p));
+    res.status(201).json(r);
+  } catch (e) { next(e); }
+});
+
+purchases.get('/sup-jbatches', requireCan('suppliers', 'enq'), async (req: AuthedReq, res, next) => {
+  try {
+    res.json((await q(
+      `select j.id, j.journal_date as date, j.ref, j.description, j.status,
+              (select count(*)::int from journal_lines l where l.journal_id = j.id) / 2 as lines,
+              (select sum(greatest(l.debit, l.credit))::float from journal_lines l where l.journal_id = j.id and l.party_type is not null) as total
+         from journals j where j.company_id = $1 and j.src_type = 'sup_jbatch' order by j.journal_date desc, j.ref desc`,
+      [req.companyId])).rows);
+  } catch (e) { next(e); }
+});
+
+purchases.patch('/sup-jbatches/:id/post', requireCan('suppliers', 'trans'), async (req: AuthedReq, res, next) => {
+  try {
+    await withTx(async (c) => {
+      const b = (await c.query(`select id, journal_date, ref from journals where company_id = $1 and id = $2 and src_type = 'sup_jbatch'`, [req.companyId, req.params.id])).rows[0];
+      if (!b) throw new ApiError(404, 'Batch not found.');
+      if ((await c.query(`select 1 as x from journals where id = $1 and status = 'Posted'`, [b.id])).rows.length)
+        return res.json({ ok: true });
+      const pe = await checkPostingDate(c, req.companyId!, b.journal_date, req.user);
+      if (pe) throw new ApiError(400, pe);
+      await c.query(`update journals set status = 'Posted' where id = $1`, [b.id]);
+      await postPartyLedger(c, req.companyId!, b.id);
+      await logEv(req.user!.id, req.user!.username, 'Supplier journal batch posted', String(b.ref), req.companyId);
+      res.json({ ok: true });
+    });
   } catch (e) { next(e); }
 });
 

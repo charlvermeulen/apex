@@ -34,7 +34,38 @@ export const fmtD = (iso: string): string => {
   return y ? `${s} ${y}` : s;
 };
 
-export interface JournalLine { acc: string; dr: number; cr: number; desc?: string }
+export interface JournalLine { acc: string; dr: number; cr: number; desc?: string; party?: { type: 'cust' | 'sup'; code: string } | null }
+
+// resolve a party code or fall back to null (customer first, then supplier; active only)
+export const resolveParty = async (
+  c: Client, companyId: string, code: string,
+): Promise<{ type: 'cust' | 'sup'; code: string; ctl: '6100' | '9000' } | null> => {
+  const cu = (await c.query('select code from customers where company_id = $1 and active', [companyId])).rows;
+  const hit = cu.find((r: any) => r.code.toLowerCase() === code.toLowerCase());
+  if (hit) return { type: 'cust', code: hit.code, ctl: '6100' };
+  const su = (await c.query('select code from suppliers where company_id = $1 and active', [companyId])).rows;
+  const hitS = su.find((r: any) => r.code.toLowerCase() === code.toLowerCase());
+  if (hitS) return { type: 'sup', code: hitS.code, ctl: '9000' };
+  return null;
+};
+
+// one party_ledger row per party-marked journal line; call ONLY when the journal is Posted
+// (enquiries read party_ledger unconditionally — Open batches must not leak into balances).
+export const postPartyLedger = async (c: Client, companyId: string, journalId: string): Promise<void> => {
+  const j = (await c.query(`select journal_date, ref, src from journals where company_id = $1 and id = $2`, [companyId, journalId])).rows[0];
+  if (!j) return;
+  const ls = (await c.query(
+    `select account_code, description, debit::float8 as debit, credit::float8 as credit, party_type, party_code from journal_lines
+      where journal_id = $1 and party_type is not null order by seq`, [journalId])).rows;
+  for (const l of ls) {
+    await c.query(
+      `insert into party_ledger (company_id, party_type, party_code, entry_date, doc_type, ref, description, debit, credit, journal_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [companyId, l.party_type, l.party_code, j.journal_date, j.src, j.ref, l.description ?? '', r2(l.debit), r2(l.credit), journalId],
+    );
+  }
+};
+
 
 // Port of glJournalBase's add() (5536): zero lines dropped, journal + lines inserted.
 export const postJournal = async (
@@ -53,9 +84,9 @@ export const postJournal = async (
   for (const l of lines) {
     seq++;
     await c.query(
-      `insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit)
-       values ($1,$2,$3,$4,$5,$6,$7)`,
-      [id, p.companyId, seq, l.acc, l.desc ?? null, r2(l.dr), r2(l.cr)],
+      `insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit, party_type, party_code)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [id, p.companyId, seq, l.acc, l.desc ?? null, r2(l.dr), r2(l.cr), l.party?.type ?? null, l.party?.code ?? null],
     );
   }
   return id;

@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
-import { checkPostingDate, nextDocRef, r2, withTx, type Client } from '../posting.js';
+import { checkPostingDate, nextDocRef, r2, withTx, type Client, resolveParty, postPartyLedger } from '../posting.js';
 
 // Banking module (legacy page-banking 1099 + cashbook batches gl-cbatch 313, batch-2 deferred).
 // Legacy module has no section bar â€” guarded banking '*' like vat.
@@ -204,7 +204,7 @@ const cxLine = z.object({
   type: z.enum(['rcp', 'pay']),
   ref: z.string().trim().max(40).optional().default(''),
   nar: z.string().trim().max(200),
-  acc: z.string().regex(/^\d{4}$/),
+  acc: z.string().trim().min(1).max(40), // 4-digit GL contra or CUST-xxx/SUP-xxx party code
   vat: z.enum(['15', '0']).optional().default('0'),
   amt: z.number().min(0),
 });
@@ -259,9 +259,17 @@ banking.post('/banking/batches', requireCan('banking', '*'), async (req: AuthedR
       const L = p.lines.filter((l) => l.amt > 0);
       if (!L.length) throw new ApiError(400, 'Add at least one line with an amount.');
       if (L.some((l) => !l.acc || !l.nar)) throw new ApiError(400, 'Each line needs a description and a contra account.');
+      const resolved = [] as { acc: string; party: { type: 'cust' | 'sup'; code: string } | null }[];
       for (const l of L) {
-        const a = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, l.acc])).rows.length;
-        if (!a) throw new ApiError(400, `Unknown account "${l.acc}".`);
+        if (/^\d{4}$/.test(l.acc)) {
+          const a = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, l.acc])).rows.length;
+          if (!a) throw new ApiError(400, `Unknown account "${l.acc}".`);
+          resolved.push({ acc: l.acc, party: null });
+        } else {
+          const pt = await resolveParty(c, req.companyId!, l.acc);
+          if (!pt) throw new ApiError(400, `Unknown account "${l.acc}".`);
+          resolved.push({ acc: pt.ctl, party: { type: pt.type, code: pt.code } });
+        }
       }
       const f = cxFig(L);
       if (p.status === 'Posted') {
@@ -287,18 +295,20 @@ banking.post('/banking/batches', requireCan('banking', '*'), async (req: AuthedR
          values ($1,$2,$3,$4,'Cashbook Batch','cashbook',$5,$6,$7,$8) returning id`,
         [req.companyId, fyId, p.date, ref, bank.gl_code, p.desc, req.user!.id, p.status])).rows[0].id as string;
       let seq = 0;
-      for (const l of L) {
+      for (const [i, l] of L.entries()) {
         const vat = l.vat === '15' ? r2(l.amt * 15 / 115) : 0;
         const net = r2(l.amt - vat);
+        const rl = resolved[i];
         const legs = l.type === 'rcp'
-          ? [{ a: bank.gl_code, dr: l.amt, cr: 0 }, { a: l.acc, dr: 0, cr: net }, ...(vat > 0 ? [{ a: '9100', dr: 0, cr: vat }] : [])]
-          : [{ a: bank.gl_code, dr: 0, cr: l.amt }, { a: l.acc, dr: net, cr: 0 }, ...(vat > 0 ? [{ a: '6300', dr: vat, cr: 0 }] : [])];
+          ? [{ a: bank.gl_code, dr: l.amt, cr: 0 }, { a: rl.acc, dr: 0, cr: net, p: rl.party }, ...(vat > 0 ? [{ a: '9100', dr: 0, cr: vat }] : [])]
+          : [{ a: bank.gl_code, dr: 0, cr: l.amt }, { a: rl.acc, dr: net, cr: 0, p: rl.party }, ...(vat > 0 ? [{ a: '6300', dr: vat, cr: 0 }] : [])];
         for (const g of legs) {
           seq++;
-          await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7)',
-            [jid, req.companyId, seq, g.a, l.nar || null, r2(g.dr), r2(g.cr)]);
+          await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit, party_type, party_code) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+            [jid, req.companyId, seq, g.a, l.nar || null, r2(g.dr), r2(g.cr), g.p?.type ?? null, g.p?.code ?? null]);
         }
       }
+      if (p.status === 'Posted') await postPartyLedger(c, req.companyId!, jid);
       await logEv(req.user!.id, req.user!.username, p.status === 'Posted' ? 'Cashbook batch posted' : 'Cashbook batch saved open', `${ref} Â· ${p.desc}`, req.companyId);
       res.status(201).json({ ref, id: jid, net: f.net, rc: f.rc, pa: f.pa, vo: f.vo, vi: f.vi });
     });
@@ -315,6 +325,7 @@ banking.patch('/banking/batches/:id/post', requireCan('banking', '*'), async (re
       const pe = await checkPostingDate(c, req.companyId!, b.journal_date, req.user);
       if (pe) throw new ApiError(400, pe);
       await c.query(`update journals set status = 'Posted' where id = $1`, [b.id]);
+      await postPartyLedger(c, req.companyId!, b.id);
       await logEv(req.user!.id, req.user!.username, 'Cashbook batch posted', String(b.ref), req.companyId);
       res.json({ ok: true });
     });

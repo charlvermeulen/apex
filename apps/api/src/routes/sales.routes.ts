@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
-import { checkPostingDate, nextDocRef, postJournal, r2, stkDate, withTx, type Client } from '../posting.js';
+import { checkPostingDate, nextDocRef, postJournal, r2, stkDate, withTx, type Client, postPartyLedger } from '../posting.js';
 
 export const sales = Router();
 sales.use(requireAuth);
@@ -346,6 +346,114 @@ sales.get('/cust-journals', requireCan('customers', 'enq'), async (req: AuthedRe
               case when p.debit > 0 then 'Debit' else 'Credit' end as type, greatest(p.debit, p.credit)::float as amount
          from journals j join party_ledger p on p.journal_id = j.id
            left join customers c on c.company_id = j.company_id and c.code = p.party_code
-        where j.company_id = $1 and j.src_type = 'customer_journal' order by j.journal_date desc, j.ref desc`, [req.companyId])).rows);
+        where j.company_id = $1 and j.src_type in ('customer_journal','cust_jbatch') order by j.journal_date desc, j.ref desc`, [req.companyId])).rows);
+  } catch (e) { next(e); }
+});
+
+// ── Customer/Supplier Journal Batches (legacy BATCH cb/sb 2227–2296 + IMP cb/sb 2299–2305, persisted) ──
+
+export const pbLineSchema = z.object({
+  party: z.string().trim().max(40),
+  type: z.enum(['inc', 'dec']),
+  contra: z.string().regex(/^\d{4}$/),
+  narration: z.string().trim().max(200),
+  amount: z.number(),
+});
+
+const pbRef = async (c: Client, companyId: string, srcType: string, prefix: string, date: string): Promise<string> => {
+  const year = date.slice(0, 4);
+  let n = (await c.query(`select count(*)::int as n from journals where company_id = $1 and src_type = $2 and ref like $3`, [companyId, srcType, `${prefix}-${year}-%`])).rows[0].n;
+  for (;;) {
+    const ref = `${prefix}-${year}-${String(n + 1).padStart(3, '0')}`;
+    const dup = (await c.query('select 1 as x from journals where company_id = $1 and ref = $2', [companyId, ref])).rows.length;
+    if (!dup) return ref;
+    n++;
+  }
+};
+
+export async function savePartyBatch(
+  c: Client, req: AuthedReq, kind: 'cust' | 'sup',
+  p: { date: string; desc: string; status: 'Posted' | 'Open'; lines: z.infer<typeof pbLineSchema>[] },
+): Promise<{ ref: string; id: string; total: number }> {
+  const who = kind === 'cust' ? 'customer' : 'supplier';
+  // saveBatch cb/sb checks (legacy 2270–2279) in order
+  if (!p.desc.trim()) throw new ApiError(400, 'Enter a batch description.');
+  const L = p.lines.filter((l) => l.amount > 0);
+  if (!L.length) throw new ApiError(400, 'Add at least one line with an amount.');
+  if (L.some((l) => !l.narration)) throw new ApiError(400, 'Each line needs a narration.');
+  const resolved = [] as { code: string; ctl: string }[];
+  for (const l of L) {
+    const table = kind === 'cust' ? 'customers' : 'suppliers';
+    const pt = (await c.query(`select code from ${table} where company_id = $1 and lower(code) = lower($2) and active`, [req.companyId, l.party])).rows[0];
+    if (!pt) throw new ApiError(400, `Unknown ${who} "${l.party}"`);
+    const contra = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, l.contra])).rows.length;
+    if (!contra) throw new ApiError(400, `Unknown contra account "${l.contra}"`);
+    resolved.push({ code: pt.code, ctl: kind === 'cust' ? '6100' : '9000' });
+  }
+  const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
+  if (pe) throw new ApiError(400, pe);
+  const srcType = kind === 'cust' ? 'cust_jbatch' : 'sup_jbatch';
+  const ref = await pbRef(c, req.companyId!, srcType, kind === 'cust' ? 'CJB' : 'SJB', p.date);
+  const fyId = await fyIdFor(c, req.companyId!, p.date);
+  const jid = (await c.query(
+    `insert into journals (company_id, fy_id, journal_date, ref, src, src_type, src_id, description, posted_by, status)
+     values ($1,$2,$3,$4,$5,$6,'',$7,$8,$9) returning id`,
+    [req.companyId, fyId, p.date, ref, kind === 'cust' ? 'Customer Journal Batch' : 'Supplier Journal Batch', srcType, p.desc.trim(), req.user!.id, p.status])).rows[0].id as string;
+  let seq = 0;
+  for (const [i, l] of L.entries()) {
+    const amt = r2(l.amount);
+    // subJnlLines rule (2032–2038): cust debits the control on inc; supplier credits it on inc
+    const ctlDebit = kind === 'cust' ? l.type === 'inc' : l.type === 'dec';
+    const legs = ctlDebit
+      ? [{ a: resolved[i].ctl, dr: amt, cr: 0 }, { a: l.contra, dr: 0, cr: amt }]
+      : [{ a: resolved[i].ctl, dr: 0, cr: amt }, { a: l.contra, dr: amt, cr: 0 }];
+    for (const g of legs) {
+      seq++;
+      await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit, party_type, party_code) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [jid, req.companyId, seq, g.a, l.narration || null, r2(g.dr), r2(g.cr),
+          g.a === resolved[i].ctl ? kind : null, g.a === resolved[i].ctl ? resolved[i].code : null]);
+    }
+  }
+  if (p.status === 'Posted') await postPartyLedger(c, req.companyId!, jid);
+  await logEv(req.user!.id, req.user!.username,
+    (kind === 'cust' ? 'Customer journal batch ' : 'Supplier journal batch ') + (p.status === 'Posted' ? 'posted' : 'saved open'),
+    `${ref} · ${p.desc.trim()}`, req.companyId);
+  return { ref, id: jid, total: r2(L.reduce((s, l) => s + r2(l.amount), 0)) };
+}
+
+const pbBatchList = async (req: AuthedReq, srcType: string) =>
+  (await q(
+    `select j.id, j.journal_date as date, j.ref, j.description, j.status,
+            (select count(*)::int from journal_lines l where l.journal_id = j.id) / 2 as lines,
+            (select sum(greatest(l.debit, l.credit))::float from journal_lines l where l.journal_id = j.id and l.party_type is not null) as total
+       from journals j where j.company_id = $1 and j.src_type = $2 order by j.journal_date desc, j.ref desc`,
+    [req.companyId, srcType])).rows;
+
+sales.post('/cust-jbatches', requireCan('customers', 'trans'), async (req: AuthedReq, res, next) => {
+  try {
+    const p = z.object({ date: z.string(), desc: z.string().trim(), status: z.enum(['Posted', 'Open']), lines: z.array(pbLineSchema).min(1) }).parse(req.body);
+    const r = await withTx((c) => savePartyBatch(c, req, 'cust', p));
+    res.status(201).json(r);
+  } catch (e) { next(e); }
+});
+
+sales.get('/cust-jbatches', requireCan('customers', 'enq'), async (req: AuthedReq, res, next) => {
+  try { res.json(await pbBatchList(req, 'cust_jbatch')); } catch (e) { next(e); }
+});
+
+sales.patch('/cust-jbatches/:id/post', requireCan('customers', 'trans'), async (req: AuthedReq, res, next) => {
+  try {
+    await withTx(async (c) => {
+      const b = (await c.query(`select id, journal_date, ref from journals where company_id = $1 and id = $2 and src_type = 'cust_jbatch'`, [req.companyId, req.params.id])).rows[0];
+      if (!b) throw new ApiError(404, 'Batch not found.');
+      if ((await c.query(`select 1 as x from journals where id = $1 and status = 'Posted'`, [b.id])).rows.length)
+        return res.json({ ok: true });
+      const pe = await checkPostingDate(c, req.companyId!, b.journal_date, req.user);
+      if (pe) throw new ApiError(400, pe);
+      await c.query(`update journals set status = 'Posted' where id = $1`, [b.id]);
+      await postPartyLedger(c, req.companyId!, b.id);
+      await logEv(req.user!.id, req.user!.username, 'Customer journal batch posted', String(b.ref), req.companyId);
+      res.json({ ok: true });
+    });
   } catch (e) { next(e); }
 });

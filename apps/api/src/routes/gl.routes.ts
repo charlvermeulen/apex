@@ -2,17 +2,30 @@
 import { z } from 'zod';
 import { q } from '../db.js';
 import { ApiError, AuthedReq, logEv, requireAuth, requireCan } from '../middleware.js';
-import { checkPostingDate, nextDocRef, r2, withTx } from '../posting.js';
+import { checkPostingDate, nextDocRef, r2, withTx, postPartyLedger, type JournalLine } from '../posting.js';
 
 export const gl = Router();
 gl.use(requireAuth);
 
 const lineSchema = z.object({
-  acc: z.string().regex(/^\d{4}$/),
+  acc: z.string().trim().min(1).max(40), // 4-digit GL code or CUST-xxx/SUP-xxx party code
   nar: z.string().trim().max(200).optional().default(''),
   dr: z.number().optional().default(0),
   cr: z.number().optional().default(0),
 });
+
+// a line may target a GL account or a customer/supplier (posts to its control account)
+const resolveAcc = async (c: any, companyId: string, acc: string): Promise<{ acc: string; party: JournalLine['party'] }> => {
+  if (/^\d{4}$/.test(acc)) {
+    const a = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [companyId, acc])).rows.length;
+    if (!a) throw new ApiError(400, `Unknown account "${acc}".`);
+    return { acc, party: null };
+  }
+  const { resolveParty } = await import('../posting.js');
+  const pt = await resolveParty(c, companyId, acc);
+  if (!pt) throw new ApiError(400, `Unknown account "${acc}".`);
+  return { acc: pt.ctl, party: { type: pt.type, code: pt.code } };
+};
 
 // â”€â”€ New Journal Entry (legacy postJnl 2018â€“2024) â”€â”€
 
@@ -26,10 +39,9 @@ gl.post('/journals', requireCan('gl', 'trans'), async (req: AuthedReq, res, next
       const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
       if (pe) throw new ApiError(400, pe);
       if (!(dr > 0) || Math.abs(dr - cr) >= 0.005) throw new ApiError(400, 'Cannot post: debits must equal credits and be greater than zero.');
-      for (const l of p.lines) {
-        const a = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, l.acc])).rows.length;
-        if (!a) throw new ApiError(400, `Unknown account "${l.acc}".`);
-      }
+      const F = p.lines.filter((l) => l.dr > 0 || l.cr > 0);
+      const resolved = [] as { acc: string; party: JournalLine['party'] }[];
+      for (const l of F) resolved.push(await resolveAcc(c, req.companyId!, l.acc));
       const ref = await nextDocRef(c, req.companyId!, 'journals', `JNL-${p.date.slice(0, 4)}`, 90, 'ref');
       const fyId = (await c.query('select id from financial_years where company_id = $1 and start <= $2 and end_date >= $3', [req.companyId, p.date, p.date])).rows[0]?.id ?? null;
       const jr = await c.query(
@@ -38,11 +50,12 @@ gl.post('/journals', requireCan('gl', 'trans'), async (req: AuthedReq, res, next
         [req.companyId, fyId, p.date, ref, p.desc, req.user!.id],
       );
       let seq = 0;
-      for (const l of p.lines.filter((l) => l.dr > 0 || l.cr > 0)) {
+      for (const [i, l] of F.entries()) {
         seq++;
-        await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7)',
-          [jr.rows[0].id, req.companyId, seq, l.acc, l.nar || null, r2(l.dr), r2(l.cr)]);
+        await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit, party_type, party_code) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [jr.rows[0].id, req.companyId, seq, resolved[i].acc, l.nar || null, r2(l.dr), r2(l.cr), resolved[i].party?.type ?? null, resolved[i].party?.code ?? null]);
       }
+      await postPartyLedger(c, req.companyId!, jr.rows[0].id);
       await logEv(req.user!.id, req.user!.username, 'Journal posted', `${ref} Â· ${p.desc}`, req.companyId);
       res.status(201).json({ ref });
     });
@@ -73,10 +86,8 @@ gl.post('/batches', requireCan('gl', 'trans'), async (req: AuthedReq, res, next)
         const pe = await checkPostingDate(c, req.companyId!, p.date, req.user);
         if (pe) throw new ApiError(400, pe);
       }
-      for (const l of L) {
-        const a = (await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [req.companyId, l.acc])).rows.length;
-        if (!a) throw new ApiError(400, `Unknown account "${l.acc}".`);
-      }
+      const resolved = [] as { acc: string; party: JournalLine['party'] }[];
+      for (const l of L) resolved.push(await resolveAcc(c, req.companyId!, l.acc));
       const ref = await nextDocRef(c, req.companyId!, 'journals', `GJB-${p.date.slice(0, 4)}`, 1, 'ref');
       const fyId = (await c.query('select id from financial_years where company_id = $1 and start <= $2 and end_date >= $3', [req.companyId, p.date, p.date])).rows[0]?.id ?? null;
       const jr = await c.query(
@@ -85,11 +96,12 @@ gl.post('/batches', requireCan('gl', 'trans'), async (req: AuthedReq, res, next)
         [req.companyId, fyId, p.date, ref, p.desc, req.user!.id, p.status],
       );
       let seq = 0;
-      for (const l of L) {
+      for (const [i, l] of L.entries()) {
         seq++;
-        await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit) values ($1,$2,$3,$4,$5,$6,$7)',
-          [jr.rows[0].id, req.companyId, seq, l.acc, l.nar || null, r2(l.dr), r2(l.cr)]);
+        await c.query('insert into journal_lines (journal_id, company_id, seq, account_code, description, debit, credit, party_type, party_code) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [jr.rows[0].id, req.companyId, seq, resolved[i].acc, l.nar || null, r2(l.dr), r2(l.cr), resolved[i].party?.type ?? null, resolved[i].party?.code ?? null]);
       }
+      if (p.status === 'Posted') await postPartyLedger(c, req.companyId!, jr.rows[0].id);
       await logEv(req.user!.id, req.user!.username, p.status === 'Posted' ? 'Journal batch posted' : 'Journal batch saved open', `${ref} Â· ${p.desc}`, req.companyId);
       res.status(201).json({ ref, id: jr.rows[0].id, balanced });
     });
@@ -121,6 +133,7 @@ gl.patch('/batches/:id/post', requireCan('gl', 'trans'), async (req: AuthedReq, 
       const cur = (await c.query('select status from journals where id = $1', [b.id])).rows[0].status;
       if (cur === 'Open') {
         await c.query('update journals set status = \'Posted\' where id = $1', [b.id]);
+        await postPartyLedger(c, req.companyId!, b.id);
         await logEv(req.user!.id, req.user!.username, 'Journal batch posted', String(b.journal_date), req.companyId);
       }
       res.json({ ok: true });

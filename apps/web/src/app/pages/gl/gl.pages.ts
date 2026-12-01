@@ -30,10 +30,10 @@ export const parseNum = (v: string): number => {
   if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, ''); else if (s.includes(',')) s = s.replace(',', '.');
   return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 };
-// matchList 2341 â€” account column matches on 'code â€” name' strings, code prefix first
-export const matchAcc = (t: string, accs: Acct[]): Acct | null => {
+// matchList 2341 — account column matches on 'code — name' strings, code prefix first
+export const matchAcc = (t: string, accs: { code: string; name: string }[]): { code: string; name: string } | null => {
   t = (t || '').trim(); if (!t) return null; const l = t.toLowerCase();
-  const lbl = (a: Acct) => a.code + ' â€” ' + a.name;
+  const lbl = (a: { code: string; name: string }) => a.code + ' â€” ' + a.name;
   let m = accs.filter((a) => lbl(a).toLowerCase() === l); if (m.length === 1) return m[0];
   const code = t.match(/^\d{4}\b/);
   if (code) {
@@ -44,8 +44,19 @@ export const matchAcc = (t: string, accs: Acct[]): Acct | null => {
   m = accs.filter((a) => lbl(a).toLowerCase().includes(l)); return m.length === 1 ? m[0] : null;
 };
 const importHelp: Record<string, string> = {
-  jn: 'Columns: Account (code or name), Narration, Debit, Credit. Each line needs a debit or a credit, not both. Debits must equal credits to post.',
-  gj: 'Columns: Account (code or name), Narration, Debit, Credit. Each line needs a debit or a credit, not both. The batch must balance before it can be posted.',
+  jn: 'Columns: Account (code or name — a customer code like CUST-001 or supplier code like SUP-001 posts to its control account), Narration, Debit, Credit. Each line needs a debit or a credit, not both. Debits must equal credits to post.',
+  gj: 'Columns: Account (code or name — a customer code like CUST-001 or supplier code like SUP-001 posts to its control account), Narration, Debit, Credit. Each line needs a debit or a credit, not both. The batch must balance before it can be posted.',
+};
+
+export interface Party { code: string; name: string }
+
+// party codes/names resolve to the party on the line; the API posts them to the control account
+export const matchParty = (t: string, list: Party[]): Party | null => {
+  t = (t || '').trim(); if (!t) return null; const l = t.toLowerCase();
+  let m = list.filter((p) => p.code.toLowerCase() === l); if (m.length === 1) return m[0];
+  m = list.filter((p) => p.name.toLowerCase() === l); if (m.length === 1) return m[0];
+  m = list.filter((p) => (p.code + ' — ' + p.name).toLowerCase().includes(l));
+  return m.length === 1 ? m[0] : null;
 };
 
 @Component({
@@ -76,6 +87,8 @@ const importHelp: Record<string, string> = {
 })
 export class GlImportComponent {
   accs = input.required<Acct[]>();
+  custs = input<Party[]>([]);
+  sups = input<Party[]>([]);
   replace = false;
   key = signal<'jn' | 'gj' | null>(null);
   txt = signal('');
@@ -109,7 +122,8 @@ export class GlImportComponent {
     if (rows.length && rows[0][0].toLowerCase().startsWith('account')) rows = rows.slice(1);
     const out: { raw: string; e: string[]; line?: ImpLine }[] = [];
     rows.slice(0, 500).forEach((r) => {
-      const acc = matchAcc(r[0], this.accs());
+      const party = matchParty(r[0], [...this.custs(), ...this.sups()]);
+      const acc = matchAcc(r[0], this.accs()) ?? (party ? { code: party.code, name: '' } : null);
       const e: string[] = [], dr = parseNum(r[2]), cr = parseNum(r[3]);
       if (!acc) e.push('Unknown account "' + (r[0] || '') + '"');
       if (isNaN(dr) || isNaN(cr) || dr < 0 || cr < 0) e.push('Debit/credit must be positive numbers');
@@ -170,7 +184,9 @@ interface Jnl { id: string; date: string; ref: string; description: string; src:
           <tr>
             <td><select style="min-width:220px" [(ngModel)]="l.acc">
               <option value="">â€” Select â€”</option>
-              @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} â€” {{a.name}}</option> }</select></td>
+              @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} â€” {{a.name}}</option> }
+              @if (custs().length) { <optgroup label="Customers">@for (c of custs(); track c.code) { <option [value]="c.code">{{c.code}} â€” {{c.name}}</option> }</optgroup> }
+              @if (sups().length) { <optgroup label="Suppliers">@for (s of sups(); track s.code) { <option [value]="s.code">{{s.code}} â€” {{s.name}}</option> }</optgroup> }</select></td>
             <td><input [(ngModel)]="l.nar" maxlength="200"></td>
             <td><input type="number" style="width:120px" min="0" step="0.01" [(ngModel)]="l.dr" (ngModelChange)="calc()"></td>
             <td><input type="number" style="width:120px" min="0" step="0.01" [(ngModel)]="l.cr" (ngModelChange)="calc()"></td>
@@ -188,7 +204,7 @@ interface Jnl { id: string; date: string; ref: string; description: string; src:
       <div class="form-err" [style.display]="err() ? 'block' : 'none'">{{err()}}</div>
       <div class="btn-grp"><button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-check"></i> Post Journal</button>
         <button class="btn btn-s" (click)="cancel()">Cancel</button></div>
-      <app-gl-import [accs]="accs()" />
+      <app-gl-import [accs]="accs()" [custs]="custs()" [sups]="sups()" />
     </div>
   }`,
 })
@@ -209,6 +225,8 @@ export class GlJnlComponent {
   }
   list = signal<Jnl[]>([]);
   accs = signal<Acct[]>([]);
+  custs = signal<Party[]>([]);
+  sups = signal<Party[]>([]);
   newing = signal(false); busy = signal(false); err = signal('');
   lines = signal<{ acc: string; nar: string; dr: number; cr: number }[]>([]);
   f = { date: todayIso(), desc: '' };
@@ -218,8 +236,9 @@ export class GlJnlComponent {
     if (this.router.url.endsWith('/jnl/new')) this.prepareJnl(); // /gl/jnl/new deep-link = the entry form tab
   }
   async reload() {
-    const [l, a] = await Promise.all([this.api.get<Jnl[]>('/gl/journals'), this.api.get<Acct[]>('/gl/accounts')]);
-    this.list.set(l); this.accs.set(a); this.cdr.detectChanges();
+    const [l, a, cus, su] = await Promise.all([this.api.get<Jnl[]>('/gl/journals'), this.api.get<Acct[]>('/gl/accounts'),
+      this.api.get<Party[]>('/customers').catch(() => [] as Party[]), this.api.get<Party[]>('/suppliers').catch(() => [] as Party[])]);
+    this.list.set(l); this.accs.set(a); this.custs.set(cus); this.sups.set(su); this.cdr.detectChanges();
   }
   add() { this.lines.update((x) => [...x, { acc: '', nar: '', dr: 0, cr: 0 }]); }
   rm(i: number) { this.lines.update((x) => x.filter((_, j) => j !== i)); this.calc(); }
@@ -280,7 +299,9 @@ interface Batch { id: string; ref: string; date: string; description: string; st
           <tr>
             <td><select style="min-width:220px" [(ngModel)]="l.acc">
               <option value="">â€” Select â€”</option>
-              @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} â€” {{a.name}}</option> }</select></td>
+              @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} â€” {{a.name}}</option> }
+              @if (custs().length) { <optgroup label="Customers">@for (c of custs(); track c.code) { <option [value]="c.code">{{c.code}} â€” {{c.name}}</option> }</optgroup> }
+              @if (sups().length) { <optgroup label="Suppliers">@for (s of sups(); track s.code) { <option [value]="s.code">{{s.code}} â€” {{s.name}}</option> }</optgroup> }</select></td>
             <td><input [(ngModel)]="l.nar" maxlength="200"></td>
             <td><input type="number" style="width:120px" min="0" step="0.01" [(ngModel)]="l.dr" (ngModelChange)="calc()"></td>
             <td><input type="number" style="width:120px" min="0" step="0.01" [(ngModel)]="l.cr" (ngModelChange)="calc()"></td>
@@ -299,7 +320,7 @@ interface Batch { id: string; ref: string; date: string; description: string; st
       <div class="btn-grp"><button class="btn btn-p" (click)="save('Posted')" [disabled]="busy()"><i class="ti ti-check"></i> Post Batch</button>
         <button class="btn btn-s" (click)="save('Open')" [disabled]="busy()"><i class="ti ti-inbox"></i> Save as Open</button>
         <button class="btn btn-s" (click)="cancel()">Cancel</button></div>
-      <app-gl-import [accs]="accs()" />
+      <app-gl-import [accs]="accs()" [custs]="custs()" [sups]="sups()" />
     </div>
   }`,
 })
@@ -318,14 +339,17 @@ export class GlJbatchComponent {
   }
   list = signal<Batch[]>([]);
   accs = signal<Acct[]>([]);
+  custs = signal<Party[]>([]);
+  sups = signal<Party[]>([]);
   newing = signal(false); busy = signal(false); err = signal('');
   lines = signal<{ acc: string; nar: string; dr: number; cr: number }[]>([]);
   f = { date: todayIso(), desc: '' };
 
   constructor() { void this.reload(); }
   async reload() {
-    const [l, a] = await Promise.all([this.api.get<Batch[]>('/gl/batches'), this.api.get<Acct[]>('/gl/accounts')]);
-    this.list.set(l); this.accs.set(a); this.cdr.detectChanges();
+    const [l, a, cus, su] = await Promise.all([this.api.get<Batch[]>('/gl/batches'), this.api.get<Acct[]>('/gl/accounts'),
+      this.api.get<Party[]>('/customers').catch(() => [] as Party[]), this.api.get<Party[]>('/suppliers').catch(() => [] as Party[])]);
+    this.list.set(l); this.accs.set(a); this.custs.set(cus); this.sups.set(su); this.cdr.detectChanges();
   }
   add() { this.lines.update((x) => [...x, { acc: '', nar: '', dr: 0, cr: 0 }]); }
   rm(i: number) { this.lines.update((x) => x.filter((_, j) => j !== i)); this.calc(); }
@@ -462,7 +486,7 @@ interface BankOpt { gl_code: string; label: string; bal: number }
 interface CxBatch { id: string; ref: string; date: string; description: string; status: string; bank: string; lines: number; net: number }
 
 const CX_IMP_COLS = ['Date', 'Type (Receipt/Payment)', 'Reference', 'Description', 'Contra Account', 'VAT (15 or 0)', 'Amount (Incl. VAT)'];
-const CX_IMP_HELP = 'Columns: Date, Type (Receipt/Payment), Reference, Description, Contra Account (code or name), VAT (15 or 0), Amount (Inclusive of VAT).';
+const CX_IMP_HELP = 'Columns: Date, Type (Receipt/Payment), Reference, Description, Contra Account (code or name — a customer code like CUST-001 or supplier code like SUP-001 posts to its control account), VAT (15 or 0), Amount (Inclusive of VAT).';
 
 @Component({
   selector: 'app-cx-import', imports: [FormsModule],
@@ -493,6 +517,8 @@ const CX_IMP_HELP = 'Columns: Date, Type (Receipt/Payment), Reference, Descripti
 })
 export class CxImportComponent {
   accs = input.required<Acct[]>();
+  custs = input<Party[]>([]);
+  sups = input<Party[]>([]);
   replace = false;
   key = signal(false);
   txt = signal('');
@@ -539,7 +565,9 @@ export class CxImportComponent {
       const ty = (r[1] || '').toLowerCase(); let type: CxLine['type'] | null = null;
       if (/^(r|rc|receipt)/.test(ty)) type = 'rcp'; else if (/^(p|pay)/.test(ty)) type = 'pay'; else e.push('Type must be Receipt or Payment');
       const nar = (r[3] || '').trim(); if (!nar) e.push('Description required');
-      const contra = matchAcc(r[4], this.accs().filter((a) => !a.code.startsWith('1'))); // legacy lineHtml 'cx': contra excludes '10' sales accounts
+      // legacy lineHtml 'cx': contra excludes '10' sales accounts; party codes fall through to the server-side control account
+      const party = matchParty(r[4], [...this.custs(), ...this.sups()]);
+      const contra = matchAcc(r[4], this.accs().filter((a) => !a.code.startsWith('1'))) ?? (party ? { code: party.code, name: '' } : null);
       if (!contra) e.push('Unknown contra account "' + (r[4] || '') + '"');
       const vt = (r[5] || '').toLowerCase().replace('%', ''); let vat: '15' | '0' | null = null;
       if (['15', 'std', 'standard'].includes(vt)) vat = '15'; else if (['0', '', 'none', 'no vat', 'zero', 'exempt'].includes(vt)) vat = '0'; else e.push('VAT must be 15 or 0');
@@ -600,7 +628,9 @@ export class CxImportComponent {
             <td><input [(ngModel)]="l.nar" maxlength="200"></td>
             <td><select style="min-width:220px" [(ngModel)]="l.acc">
               <option value="">Select contra…</option>
-              @for (a of contraAccs(); track a.code) { <option [value]="a.code">{{a.code}} — {{a.name}}</option> }</select></td>
+              @for (a of contraAccs(); track a.code) { <option [value]="a.code">{{a.code}} — {{a.name}}</option> }
+              @if (custs().length) { <optgroup label="Customers">@for (c of custs(); track c.code) { <option [value]="c.code">{{c.code}} — {{c.name}}</option> }</optgroup> }
+              @if (sups().length) { <optgroup label="Suppliers">@for (s of sups(); track s.code) { <option [value]="s.code">{{s.code}} — {{s.name}}</option> }</optgroup> }</select></td>
             <td><select [(ngModel)]="l.vat" (ngModelChange)="calc()"><option value="15">Std 15%</option><option value="0">No VAT</option></select></td>
             <td><input type="number" style="width:130px" min="0" step="0.01" [(ngModel)]="l.amt" (ngModelChange)="calc()"></td>
             <td><button class="btn btn-s btn-sm" type="button" (click)="rm(i)">✕</button></td></tr>
@@ -620,7 +650,7 @@ export class CxImportComponent {
       <div class="btn-grp"><button class="btn btn-p" (click)="save('Posted')" [disabled]="busy()"><i class="ti ti-check"></i> Post Batch</button>
         <button class="btn btn-s" (click)="save('Open')" [disabled]="busy()"><i class="ti ti-device-floppy"></i> Save as Open</button>
         <button class="btn btn-s" (click)="cancel()">Cancel</button></div>
-      <app-cx-import [accs]="accs()" />
+      <app-cx-import [accs]="accs()" [custs]="custs()" [sups]="sups()" />
     </div>
   }`,
 })
@@ -640,18 +670,22 @@ export class CbbComponent {
   list = signal<CxBatch[]>([]);
   banks = signal<BankOpt[]>([]);
   accs = signal<Acct[]>([]);
+  custs = signal<Party[]>([]);
+  sups = signal<Party[]>([]);
   newing = signal(false); busy = signal(false); err = signal('');
   lines = signal<CxLine[]>([]);
   f = { date: todayIso(), desc: '', bank: '', btype: 'Mixed (receipts and payments)' };
 
   constructor() { void this.reload(); }
   async reload() {
-    const [l, b, a] = await Promise.all([
+    const [l, b, a, cus, su] = await Promise.all([
       this.api.get<CxBatch[]>('/banking/batches'),
       this.api.get<BankOpt[]>('/banking/figures'),
       this.api.get<Acct[]>('/gl/accounts'),
+      this.api.get<Party[]>('/customers').catch(() => [] as Party[]),
+      this.api.get<Party[]>('/suppliers').catch(() => [] as Party[]),
     ]);
-    this.list.set(l); this.banks.set(b); this.accs.set(a); this.cdr.detectChanges();
+    this.list.set(l); this.banks.set(b); this.accs.set(a); this.custs.set(cus); this.sups.set(su); this.cdr.detectChanges();
   }
   contraAccs = () => this.accs().filter((a) => !a.code.startsWith('1')); // legacy lineHtml 'cx' filter
   bankBal = () => this.banks().find((b) => b.gl_code === this.f.bank)?.bal ?? 0;

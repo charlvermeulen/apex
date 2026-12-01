@@ -1,9 +1,10 @@
-import { Component, ChangeDetectorRef, inject, signal } from '@angular/core';
+import { Component, ChangeDetectorRef, inject, input, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { ApiService, ApiError, ToastService } from '../../core/api';
 import { AuthStore } from '../../core/auth.store';
 import { fmtR, dayMon, todayIso, stkDate } from '../../core/fmt';
+import { parseDelim, parseNum, matchAcc, matchParty, type Party } from '../gl/gl.pages';
 
 const dayAdd = (iso: string, d: number): string => { const t = new Date(iso); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 
@@ -478,5 +479,234 @@ export class AgedComponent {
     void this.api.get<AgeRes>('/age/' + this.kind + '?asAt=' + a).then((r) => {
       this.rs.set(r); this.cdr.detectChanges();
     });
+  }
+}
+
+// ── Customer/Supplier Journal Batches (legacy BATCH cb/sb 2227–2296 + IMP cb/sb 2299–2402, per-line party) ──
+interface PjbLine { party: string; type: 'inc' | 'dec'; contra: string; nar: string; amt: number }
+interface PjbBatch { id: string; ref: string; date: string; description: string; status: string; lines: number; total: number }
+
+type AcctOpt = { code: string; name: string };
+
+@Component({
+  selector: 'app-pjb-import', imports: [FormsModule],
+  template: `
+  @if (key(); as k) {
+    <div class="modal-bg" style="display:block" (click)="close()">
+      <div class="modal" style="width:780px" (click)="$event.stopPropagation()">
+        <div class="modal-hdr"><div class="modal-ttl">{{k === 'cb' ? 'Import customer journal batch lines' : 'Import supplier journal batch lines'}}</div><button class="modal-close" (click)="close()">✕</button></div>
+        <div style="font-size:12px;color:var(--tx2);margin-bottom:12px">{{help()}} Use a header row; comma, semicolon and tab-separated data all work.</div>
+        <div class="fg" style="margin-bottom:12px"><label>Choose a CSV file…</label>
+          <input type="file" accept=".csv,text/csv" (change)="file($any($event.target))"></div>
+        <div class="fg" style="margin-bottom:12px"><label>…or paste rows copied from Excel / CSV</label>
+          <textarea [ngModel]="txt()" (ngModelChange)="txt.set($event); preview()" rows="4" style="font-family:monospace;font-size:12px"></textarea></div>
+        <label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-bottom:12px"><input type="checkbox" [(ngModel)]="replace" style="width:auto"> Replace existing lines</label>
+        @if (prev().length) {
+          <div style="font-size:13px;margin-bottom:8px"><strong>{{valid()}}</strong> valid, <strong style="color:var(--dn)">{{prev().length - valid()}}</strong> with errors{{sum()}}
+            {{prev().length - valid() ? ' — rows with errors will be skipped.' : ''}}</div>
+          <div style="max-height:220px;overflow:auto;margin-bottom:12px"><table><thead><tr><th style="width:36px">#</th><th>Row</th><th>Status</th></tr></thead><tbody>
+            @for (p of prev(); track $index) { <tr><td>{{$index + 1}}</td><td>{{p.raw}}</td>
+              <td>@if (p.e.length) { <span class="chip c-dn">{{p.e.join('; ')}}</span> } @else { <span class="chip c-ok">OK</span> }</td></tr> }
+          </tbody></table></div>
+        } @else { <div style="font-size:12px;color:var(--txm);margin-bottom:12px">Choose a file or paste rows to preview them here.</div> }
+        <div class="btn-grp"><button class="btn btn-p" (click)="apply()" [disabled]="!valid()">Import {{valid()}} line{{valid() === 1 ? '' : 's'}}</button>
+          <button class="btn btn-s" (click)="close()">Cancel</button>
+          <button class="btn btn-s" type="button" (click)="template()">Download template</button></div>
+      </div></div>
+  }`,
+})
+export class PartyJbImportComponent {
+  parties = input<Party[]>([]);
+  accs = input<AcctOpt[]>([]);
+  replace = false;
+  key = signal<'cb' | 'sb' | null>(null);
+  txt = signal('');
+  done: ((lines: PjbLine[]) => void) | null = null;
+  private prevS = signal<{ raw: string; e: string[]; line?: PjbLine }[]>([]);
+  prev = this.prevS.asReadonly();
+  valid = () => this.okLines().length;
+  replaces = () => this.replace;
+  private toast = inject(ToastService);
+
+  help = () => this.key() === 'cb'
+    ? 'Columns: Customer, Adjustment (Debit = increase balance, Credit = decrease), Contra Account (code or name), Narration, Amount.'
+    : 'Columns: Supplier, Adjustment (Credit = increase amount owing, Debit = decrease), Contra Account (code or name), Narration, Amount.';
+
+  open(k: 'cb' | 'sb', onDone: (lines: PjbLine[]) => void) {
+    this.key.set(k); this.txt.set(''); this.prevS.set([]); this.replace = false; this.done = onDone;
+  }
+  close() { this.key.set(null); }
+  file(inp: HTMLInputElement) {
+    const f = inp.files?.[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => { this.txt.set(String(r.result).replace(/^﻿/, '')); this.preview(); };
+    r.readAsText(f);
+  }
+  template() {
+    const q = (c: string) => /[",;\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c;
+    const k = this.key() ?? 'cb';
+    const cols = k === 'cb' ? ['Customer', 'Adjustment (Debit/Credit)', 'Contra Account', 'Narration', 'Amount'] : ['Supplier', 'Adjustment (Debit/Credit)', 'Contra Account', 'Narration', 'Amount'];
+    const sample = k === 'cb'
+      ? [['Woolworths Ltd', 'Debit', '3000', 'Interest on overdue account', '1250.00'], ['Shoprite Holdings', 'Credit', '4070 — Rounding / Sundry', 'Rounding correction', '12.50']]
+      : [['Bidvest Facilities', 'Credit', '2000', 'Reclassification of invoice', '500.00'], ['Eskom Holdings', 'Debit', '4070 — Rounding / Sundry', 'Settlement discount', '120.00']];
+    const csv = '﻿' + [cols, ...sample].map((r) => r.map(String).map(q).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = k === 'cb' ? 'customer_journal_batch_template.csv' : 'supplier_journal_batch_template.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  okLines = (): PjbLine[] => this.prevS().filter((p) => !p.e.length).map((p) => p.line!);
+  sum = () => ` · Total ${fmtR(this.okLines().reduce((t, l) => t + l.amt, 0))}`;
+  preview() {
+    const k = this.key(); if (!k) return;
+    let rows = parseDelim(this.txt());
+    if (rows.length && rows[0][0].toLowerCase().startsWith(k === 'cb' ? 'customer' : 'supplier')) rows = rows.slice(1);
+    const out: { raw: string; e: string[]; line?: PjbLine }[] = [];
+    rows.slice(0, 500).forEach((r) => {
+      const e: string[] = [];
+      // validateRow0 cb/sb (2396–2401) verbatim
+      const who = matchParty(r[0], this.parties());
+      if (!who) e.push('Unknown ' + (k === 'cb' ? 'customer' : 'supplier') + ' "' + (r[0] || '') + '"');
+      const ad = (r[1] || '').toLowerCase(); let type: PjbLine['type'] | null = null;
+      if (/^(d|dr|debit)/.test(ad)) type = k === 'cb' ? 'inc' : 'dec';
+      else if (/^(c|cr|credit)/.test(ad)) type = k === 'cb' ? 'dec' : 'inc';
+      else e.push('Adjustment must be Debit or Credit');
+      const contra = matchAcc(r[2], this.accs());
+      if (!contra) e.push('Unknown contra account "' + (r[2] || '') + '"');
+      const nar = (r[3] || '').trim(); if (!nar) e.push('Narration required');
+      const amt = parseNum(r[4]); if (!(amt > 0)) e.push('Amount must be greater than 0');
+      const line: PjbLine = { party: who?.code ?? '', type: type ?? 'inc', contra: contra?.code ?? '', nar, amt: amt > 0 ? amt : 0 };
+      out.push({ raw: r.join(' | '), e, line: e.length ? undefined : line });
+    });
+    this.prevS.set(out);
+  }
+  apply() {
+    const lines = this.okLines();
+    if (!lines.length) return;
+    this.done?.(lines);
+    this.toast.show('Imported ' + lines.length + ' line' + (lines.length === 1 ? '' : 's') + '. Review the lines, then post.');
+    this.key.set(null);
+  }
+}
+
+@Component({
+  selector: 'app-party-jbatch', imports: [FormsModule, PartyJbImportComponent],
+  template: `
+  <div class="notice"><i class="ti ti-info-circle"></i> {{kind === 'cust'
+    ? 'Post several customer adjustments at once. Each line posts against control account 6100 — Accounts Receivable and the contra account you choose. Bad-debt write-offs may need an output VAT adjustment (s22 VAT Act).'
+    : 'Post several supplier adjustments at once. Each line posts against control account 9000 — Accounts Payable and the contra account you choose.'}}</div>
+  <div class="card" style="margin-bottom:16px"><div class="card-title">{{kind === 'cust' ? 'New Customer Journal Batch' : 'New Supplier Journal Batch'}}</div>
+    <div class="fr3">
+      <div class="fg"><label>Batch Ref</label><input value="{{kind === 'cust' ? 'Auto (CJB-…)' : 'Auto (SJB-…)'}}" disabled></div>
+      <div class="fg"><label>Batch Date *</label><input type="date" [(ngModel)]="f.date"></div>
+      <div class="fg"><label>Description *</label><input [(ngModel)]="f.desc" maxlength="200" placeholder="e.g. March month-end adjustments"></div></div>
+    <table style="margin-top:10px"><thead><tr><th>{{kind === 'cust' ? 'Customer' : 'Supplier'}}</th><th>Adjustment</th><th>Contra GL Account</th><th>Narration</th><th class="tr">Amount</th><th style="width:44px"></th></tr></thead>
+    <tbody>
+      @for (l of lines(); track $index; let i = $index) {
+        <tr>
+          <td><select style="min-width:200px" [(ngModel)]="l.party" (ngModelChange)="calc()">
+            <option value="">— Select —</option>
+            @for (p of parties(); track p.code) { <option [value]="p.code">{{p.code}} — {{p.name}}</option> }</select></td>
+          <td><select [(ngModel)]="l.type" (ngModelChange)="calc()">
+            @if (kind === 'cust') { <option value="inc">Debit customer (increase balance)</option><option value="dec">Credit customer (decrease balance)</option> }
+            @else { <option value="inc">Credit supplier (increase owing)</option><option value="dec">Debit supplier (decrease owing)</option> }</select></td>
+          <td><select style="min-width:200px" [(ngModel)]="l.contra">
+            <option value="">— Select —</option>
+            @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} — {{a.name}}</option> }</select></td>
+          <td><input [(ngModel)]="l.nar" maxlength="200"></td>
+          <td><input type="number" style="width:130px" min="0" step="0.01" [(ngModel)]="l.amt" (ngModelChange)="calc()"></td>
+          <td><button class="btn btn-s btn-sm" type="button" (click)="rm(i)">✕</button></td></tr>
+      }
+    </tbody></table>
+    <div style="margin:10px 0 16px"><button class="btn btn-s btn-sm" (click)="add()"><i class="ti ti-plus"></i> Add line</button>
+      <button class="btn btn-s btn-sm" (click)="import()"><i class="ti ti-file-import"></i> Import lines</button></div>
+    <div class="g3" style="margin-bottom:16px">
+      @if (kind === 'cust') {
+        <div class="stat-card"><div class="stat-lbl">Debits to customers</div><div class="stat-val">{{fmtR(inc())}}</div></div>
+        <div class="stat-card"><div class="stat-lbl">Credits to customers</div><div class="stat-val">{{fmtR(dec())}}</div></div>
+        <div class="stat-card"><div class="stat-lbl">Net movement on GL 6100</div><div class="stat-val">{{fmtR(Math.abs(net()))}}</div>
+          <div class="stat-sub">{{net() >= 0 ? 'Debit' : 'Credit'}} to control account</div></div>
+      } @else {
+        <div class="stat-card"><div class="stat-lbl">Credits to suppliers</div><div class="stat-val">{{fmtR(inc())}}</div></div>
+        <div class="stat-card"><div class="stat-lbl">Debits to suppliers</div><div class="stat-val">{{fmtR(dec())}}</div></div>
+        <div class="stat-card"><div class="stat-lbl">Net movement on GL 9000</div><div class="stat-val">{{fmtR(Math.abs(net()))}}</div>
+          <div class="stat-sub">{{net() >= 0 ? 'Credit' : 'Debit'}} to control account</div></div>
+      }</div>
+    <div class="form-err" [style.display]="err() ? 'block' : 'none'">{{err()}}</div>
+    <div class="btn-grp"><button class="btn btn-p" (click)="save('Posted')" [disabled]="busy()"><i class="ti ti-check"></i> Post Batch</button>
+      <button class="btn btn-s" (click)="save('Open')" [disabled]="busy()"><i class="ti ti-device-floppy"></i> Save as Open</button></div>
+  </div>
+  <div class="card"><div class="card-title">Batches</div>
+    <table><thead><tr><th>Batch Ref</th><th>Date</th><th>Description</th><th class="tr">Lines</th><th class="tr">Batch Total</th><th>Status</th><th>Action</th></tr></thead>
+    <tbody>
+      @for (b of list(); track b.id) {
+        <tr><td>{{b.ref}}</td><td>{{dayMon(b.date)}}</td><td>{{b.description}}</td><td class="tr">{{b.lines}}</td><td class="tr">{{fmtR(b.total)}}</td>
+          <td><span class="chip" [class.c-ok]="b.status === 'Posted'" [class.c-wn]="b.status !== 'Posted'">{{b.status}}</span></td>
+          <td>@if (b.status === 'Open') { <button class="btn btn-s btn-sm" (click)="post(b)">Post</button> } @else { <span style="color:var(--txm)">—</span> }</td></tr>
+      } @empty { <tr><td colspan="7" style="text-align:center;color:var(--txm)">No batches yet.</td></tr> }
+    </tbody></table></div>
+  <app-pjb-import [parties]="parties()" [accs]="accs()" />`,
+})
+export class PartyJbatchComponent {
+  fmtR = fmtR; dayMon = dayMon; Math = Math;
+  private api = inject(ApiService);
+  private toast = inject(ToastService);
+  private cdr = inject(ChangeDetectorRef);
+  imp = viewChild(PartyJbImportComponent);
+  kind: 'cust' | 'sup';
+  parties = signal<Party[]>([]);
+  accs = signal<AcctOpt[]>([]);
+  list = signal<PjbBatch[]>([]);
+  busy = signal(false); err = signal('');
+  lines = signal<PjbLine[]>([]);
+  f = { date: todayIso(), desc: '' };
+
+  constructor() {
+    this.kind = (inject(ActivatedRoute).snapshot.data?.['kind'] ?? 'cust') as 'cust' | 'sup';
+    this.add(); // legacy initBatches seeds one empty line
+    void this.reload();
+  }
+  async reload() {
+    const base = this.kind === 'cust' ? '/cust-jbatches' : '/sup-jbatches';
+    const [parties, accs, l] = await Promise.all([
+      this.api.get<Party[]>(this.kind === 'cust' ? '/customers' : '/suppliers'),
+      this.api.get<AcctOpt[]>('/gl/accounts'),
+      this.api.get<PjbBatch[]>(base).catch(() => []),
+    ]);
+    this.parties.set(parties); this.accs.set(accs); this.list.set(l); this.cdr.detectChanges();
+  }
+  add() { this.lines.update((x) => [...x, { party: '', type: this.kind === 'cust' ? 'inc' : 'inc', contra: '', nar: '', amt: 0 }]); }
+  rm(i: number) { this.lines.update((x) => x.filter((_, j) => j !== i)); this.calc(); }
+  calc() { this.cdr.detectChanges(); }
+  inc = () => this.lines().filter((l) => l.type === 'inc').reduce((t, l) => t + Number(l.amt), 0);
+  dec = () => this.lines().filter((l) => l.type === 'dec').reduce((t, l) => t + Number(l.amt), 0);
+  net = () => this.inc() - this.dec();
+  import() { this.imp()?.open(this.kind === 'cust' ? 'cb' : 'sb', (lines) => this.applyImported(lines)); }
+  applyImported(lines: PjbLine[]) {
+    const keep = this.imp()!.replaces() ? [] : this.lines().filter((l) => l.party || l.nar || Number(l.amt) > 0);
+    this.lines.set([...keep, ...lines]);
+    if (!this.lines().length) this.add();
+    this.cdr.detectChanges();
+  }
+  async save(status: 'Posted' | 'Open') {
+    this.err.set(''); this.busy.set(true);
+    try {
+      const base = this.kind === 'cust' ? '/cust-jbatches' : '/sup-jbatches';
+      const r = await this.api.post<{ ref: string }>(base, {
+        date: this.f.date, desc: this.f.desc, status,
+        lines: this.lines().filter((l) => l.amt > 0).map((l) => ({ party: l.party, type: l.type, contra: l.contra, narration: l.nar, amount: Number(l.amt) || 0 })),
+      });
+      this.toast.show('Batch ' + r.ref + (status === 'Posted' ? ' posted.' : ' saved open.'));
+      this.f = { date: todayIso(), desc: '' }; this.lines.set([]); this.add();
+      await this.reload();
+    } catch (e) { this.err.set((e as ApiError).message); }
+    finally { this.busy.set(false); this.cdr.detectChanges(); }
+  }
+  async post(b: PjbBatch) {
+    this.err.set('');
+    try {
+      const base = this.kind === 'cust' ? '/cust-jbatches' : '/sup-jbatches';
+      await this.api.patch(base + '/' + b.id + '/post', {});
+      this.toast.show('Batch ' + b.ref + ' posted.'); await this.reload();
+    } catch (e) { this.err.set((e as ApiError).message); }
   }
 }

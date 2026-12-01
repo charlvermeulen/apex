@@ -13,7 +13,7 @@ import { PartyRlistComponent, PartyRregComponent, PartyRageComponent, PartyRrecC
 import {
   CustListComponent, CustAddComponent,
 } from './pages/customers/customers.pages';
-import { CustSiComponent, CustCnComponent, CustRcptComponent, CustJnlComponent, CustEnqComponent, AgedComponent } from './pages/customers/customers-trans.pages';
+import { CustSiComponent, CustCnComponent, CustRcptComponent, CustJnlComponent, CustEnqComponent, AgedComponent, PartyJbatchComponent } from './pages/customers/customers-trans.pages';
 import { StmtsComponent, CustRunComponent } from './pages/customers/customers-stmt.pages';
 import { SupListComponent, SupAddComponent, SupJnlComponent, SupEnqComponent } from './pages/suppliers/suppliers.pages';
 import { ProcurementComponent, PiComponent, DnComponent, PoComponent, GrnComponent } from './pages/procurement/procurement.pages';
@@ -40,6 +40,7 @@ const custTabs: ModTab[] = [
   { label: 'Credit Notes', path: '/customers/cn', sec: 'trans', icon: 'ti-file-minus' },
   { label: 'Receipts', path: '/customers/rcpt', sec: 'trans', icon: 'ti-cash' },
   { label: 'Customer Journals', path: '/customers/jnl', sec: 'trans', icon: 'ti-book' },
+  { label: 'Journal Batches', path: '/customers/jbatch', sec: 'trans', icon: 'ti-books' },
   { label: 'Statement Run', path: '/customers/run', sec: 'trans', icon: 'ti-report' },
   { label: 'Account Enquiry', path: '/customers/enq', sec: 'enq', icon: 'ti-zoom-money' },
   { label: 'Aged Debtors', path: '/customers/aged', sec: 'enq', icon: 'ti-clock-hour-4' },
@@ -54,6 +55,7 @@ const supTabs: ModTab[] = [
   { label: 'Supplier List', path: '/suppliers/list', sec: 'maint', icon: 'ti-truck' },
   { label: 'Add Supplier', path: '/suppliers/add', sec: 'maint', icon: 'ti-truck' },
   { label: 'Supplier Journals', path: '/suppliers/jnl', sec: 'trans', icon: 'ti-book' },
+  { label: 'Journal Batches', path: '/suppliers/jbatch', sec: 'trans', icon: 'ti-books' },
   { label: 'Account Enquiry', path: '/suppliers/enq', sec: 'enq', icon: 'ti-zoom-money' },
   { label: 'Aged Creditors', path: '/suppliers/aged', sec: 'enq', icon: 'ti-clock-hour-4' },
   { label: 'Supplier Listing', path: '/suppliers/rlist', sec: 'rep', icon: 'ti-list' },
@@ -186,6 +188,7 @@ export const routes: Routes = [
           { path: 'cn', component: CustCnComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'rcpt', component: CustRcptComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'jnl', component: CustJnlComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
+          { path: 'jbatch', component: PartyJbatchComponent, data: { mod: 'customers', sec: 'trans', kind: 'cust' }, canActivate: [canSecGuard] },
           { path: 'run', component: CustRunComponent, data: { mod: 'customers', sec: 'trans' }, canActivate: [canSecGuard] },
           { path: 'enq', component: CustEnqComponent, data: { mod: 'customers', sec: 'enq' }, canActivate: [canSecGuard] },
           { path: 'aged', component: AgedComponent, data: { mod: 'customers', sec: 'enq', kind: 'cust' }, canActivate: [canSecGuard] },
@@ -206,6 +209,7 @@ export const routes: Routes = [
           { path: 'list', component: SupListComponent, data: { mod: 'suppliers', sec: 'maint' }, canActivate: [canSecGuard] },
           { path: 'add', component: SupAddComponent, data: { mod: 'suppliers', sec: 'maint' }, canActivate: [canSecGuard] },
           { path: 'jnl', component: SupJnlComponent, data: { mod: 'suppliers', sec: 'trans' }, canActivate: [canSecGuard] },
+          { path: 'jbatch', component: PartyJbatchComponent, data: { mod: 'suppliers', sec: 'trans', kind: 'sup' }, canActivate: [canSecGuard] },
           { path: 'enq', component: SupEnqComponent, data: { mod: 'suppliers', sec: 'enq' }, canActivate: [canSecGuard] },
           { path: 'aged', component: AgedComponent, data: { mod: 'suppliers', sec: 'enq', kind: 'sup' }, canActivate: [canSecGuard] },
           { path: 'rlist', component: PartyRlistComponent, data: { mod: 'suppliers', sec: 'rep', kind: 'sup' }, canActivate: [canSecGuard] },
