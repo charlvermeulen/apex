@@ -25,7 +25,30 @@ Plan of record: `C:\Users\James\.claude\plans\start-converting-the-app-robust-le
 | 8 | dashboard KPIs/ratios + customer statements + statement run + outbox + PAYE/taxcal + GL journal importers | ✅ done on `batch-8/statements-paye-taxcal` (2026-11-27) |
 | 9 | Banking module (accounts/reconciliation/transactions + cashbook batches `cx`, deferred from batch 2) + remaining customers/suppliers rep tabs (listing/registers/age analysis/control recs) | ✅ done on `batch-9/banking-cashbook` (2026-11-30) |
 | 10 | Notifications (poNotifyRequestor + svcNotify through the mailer/outbox) + Tax Computation report + posting-blocked activity-log rows + batch-2 leftovers (receipt allocation, period-filtered sub-journals, sitypes edit) | ✅ done on `batch-10/notifications-taxcomp` (2026-11-30) |
+| 10 | Notifications (poNotifyRequestor + svcNotify through the mailer/outbox) + Tax Computation report + posting-blocked activity-log rows + batch-2 leftovers (receipt allocation, period-filtered sub-journals, sitypes edit) | ✅ done on `batch-10/notifications-taxcomp` (2026-11-30) |
+| 11 | Party allocation (Customer/Supplier/GL) in imported journal/batch lines | ✅ done (2026-12-01, commit `c345cf4`) |
+| 12 | Historic sales-invoice CSV import (third-party "Tax Invoice Export" — auto-creates customers + item types, VAT-inclusive totals) | ✅ done on `feat/si-csv-import` (2026-12-03) |
 | after | legacy localStorage backfill importer (no oracle — needs own design, plan §7 open option); then update `main` on GitHub (setup.md: only when the whole conversion is done) | deferred |
+
+## Batch 12 — done (2026-12-03)
+
+Branch `feat/si-csv-import`. No migration (sales_invoices.ref / customers / sales_item_types all existed). New feature with **no legacy oracle** — the source format is a third-party "Tax Invoice Export" CSV (`C:\Users\James\Downloads\TaxInvoiceExport (2).csv` shape: 9 fixed columns Customer Name/Document Number/Customer Ref./Date dd/mm/yyyy/Due Date/Total/Amount Due/Printed/Status, then variable per-item-type amount columns, garbage trailing blank-headed column).
+
+### What landed
+- **`POST /api/sales-invoices/import`** (`sales.routes.ts`, guard `customers:trans`): one all-or-nothing `withTx` — customers matched by `lower(btrim(name))` (auto-created CUST-codes), item columns matched to `sales_item_types` by name (auto-created NI-codes with a caller-chosen income GL, vat '15', price 0), `checkPostingDate` cached per unique date, app-side re-import guard on `Document Number` → `sales_invoices.ref` (no DB unique constraint), SI-YYYY-NNN via `nextDocRef` offset 42, header + journal (Dr 6100 gross / Cr income per line / Cr 9100 VAT) + `party_ledger` identical to normal SI capture; ledger description carries the origin doc number (`Sales Invoice — INV0000040`). Totals treated **VAT-inclusive**: per line `excl = r2(amt/1.15)`, `vat = amt − excl` (Σ lines re-forms the total exactly). Errors first-then-insert; response `{inserted, newCustomers, newTypes}`. `GET /sales-invoices` now returns `s.ref`.
+- **Web `CustSiImportComponent`** (`customers-trans.pages.ts`), hosted on the Sales Invoices tab via an "Import historic invoices" button: file/paste modal, header read **by name** (not position), item columns = headed columns after Status (blank headers dropped), dd/mm/yyyy → ISO, per-row error chips (blank customer/dates, due<date, bad total, Σ-mismatch, part-paid (`Amount Due < Total` → out of scope v1, flagged), all-zero items, duplicate docNo in file, already-imported), "new customer" chips, income-account select shown only when new item types are needed, 250-invoice cap, toast `Imported N invoices · K new customers · M new item types.`
+- `CustSiComponent.reload()` hardening: `/inv/items` + `/sitypes` fetches now fail soft (`catch → []`) — previously one denied endpoint 403'd the whole `Promise.all` and left the tab empty for users without those section rights.
+
+### Validated (24-check API smoke + browser pass, against a throwaway "ZZ Import Smoke Test" company on the Neon DB — created and deleted by script, real data untouched)
+- API: import 201 (`inserted 2 · newCustomers 2 · newTypes 5`), journal legs exact (Dr 6100 3 950 / Cr income 3 434.78 / Cr 9100 515.22), party_ledger rows + description with origin ref, SI-2026-042 numbering, re-import → `Invoice "INV0000040" has already been imported.`, Σ-mismatch → `The item amounts add up to R 560,00, not the total of R 1 000,00.`, unknown incomeGl 400, viewer 403, aging totals agree.
+- Browser (real 37-row export): preview 37 valid · Σ R 58 650 (CSV total), 6 new-customer chips, income select defaulted/picked, toast verbatim, list rows with correct 15/115 splits (1 086.96/163.04 on a 1 250), re-import → all 37 rows chipped `already been imported`, mismatch row flagged + skipped, **Aged Debtors per customer exact (Aviam 600 / Delacube 13 200 / KoaVero 9 900 / Renevatio 21 950 / SAAWE 3 000 / Think Automate 10 000, grand 58 650)**, teardown left zero rows.
+- Bugs found while validating: users.access_overrides replaces the whole ACCESS map wholesale (modules absent from the override 403) — surfaced the reload fragility fixed above; `count(*)` arrives as string; `toLocaleString('en-ZA')` uses NBSP separators (test-string traps only).
+
+### Deviations / notes
+- Part-paid invoices (Amount Due < Total) not imported — flagged in preview; capture manually or a receipts import later.
+- `sales_invoice_lines` still unused (SI stores header only, like capture); imported line detail lives in the journal legs.
+- No activity-log for exports; `logEv 'Historic invoices imported'` only.
+- Import is all-or-nothing by design — a bad file cannot half-post.
 
 ## Batch 10 — done (2026-11-30)
 

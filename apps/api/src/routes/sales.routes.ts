@@ -36,7 +36,7 @@ const siOnHand = async (c: Client, companyId: string, sku: string): Promise<numb
 sales.get('/sales-invoices', requireCan('customers', 'enq'), async (req: AuthedReq, res, next) => {
   try {
     res.json((await q(
-      `select s.id, s.customer_code as "cust", c.name as "custName", s.invoice_date as "date", s.due_date as "due",
+      `select s.id, s.customer_code as "cust", c.name as "custName", s.invoice_date as "date", s.due_date as "due", s.ref,
               s.excl::float as ex, s.vat::float, s.total::float as tot,
               case when s.due_date < current_date then 'Overdue' else 'Sent' end as status
          from sales_invoices s join customers c on c.company_id = s.company_id and c.code = s.customer_code
@@ -136,6 +136,115 @@ sales.post('/sales-invoices', requireCan('customers', 'trans'), async (req: Auth
 });
 
 // â”€â”€ Credit Notes (legacy CCN form; reverse of SI) â”€â”€
+
+// ── Historic invoice CSV import (Tax Invoice Export; new feature — no legacy oracle) ──
+
+const fmtR = (n: number): string => 'R ' + n.toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const siImportSchema = z.object({
+  incomeGl: z.string().regex(/^\d{4}$/),
+  invoices: z.array(z.object({
+    customer: z.string().trim().min(2).max(80),
+    docNo: z.string().trim().min(1).max(40),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    total: z.number().positive(),
+    lines: z.array(z.object({ name: z.string().trim().min(2).max(60), amount: z.number().positive() })).min(1),
+  })).min(1).max(250), // ponytail: 250-invoice cap — chunk client-side if bigger files show up
+});
+
+sales.post('/sales-invoices/import', requireCan('customers', 'trans'), async (req: AuthedReq, res, next) => {
+  try {
+    const p = siImportSchema.parse(req.body);
+    await withTx(async (c) => {
+      const co = req.companyId!;
+      if (!(await c.query('select 1 as x from accounts where company_id = $1 and code = $2', [co, p.incomeGl])).rows.length)
+        throw new ApiError(400, 'Choose the income account for new item types.');
+      // resolve by name (matches customers_unique_name / sitypes lower-btrim uniqueness)
+      const custs = new Map<string, { code: string; name: string }>();
+      for (const r of (await c.query('select code, name from customers where company_id = $1 and active', [co])).rows)
+        custs.set(String(r.name).toLowerCase().trim(), { code: r.code, name: r.name });
+      const types = new Map<string, { code: string; name: string; gl: string; vat: string }>();
+      for (const r of (await c.query('select code, name, gl, vat from sales_item_types where company_id = $1 and active', [co])).rows)
+        types.set(String(r.name).toLowerCase().trim(), { code: r.code, name: String(r.name), gl: String(r.gl), vat: String(r.vat) });
+      // re-import guard — sales_invoices.ref has no unique constraint, so dedupe app-side
+      const taken = new Set((await c.query('select ref from sales_invoices where company_id = $1 and ref = any($2)', [co, p.invoices.map((i) => i.docNo)])).rows.map((r: any) => String(r.ref)));
+      // validate everything before writing anything (all-or-nothing import)
+      const errs: string[] = [];
+      const peFor = new Map<string, string>();
+      for (const inv of p.invoices) {
+        if (taken.has(inv.docNo)) { errs.push(`Invoice "${inv.docNo}" has already been imported.`); continue; }
+        if (inv.due < inv.date) { errs.push(`Invoice "${inv.docNo}": The due date cannot be before the invoice date.`); continue; }
+        const sum = r2(inv.lines.reduce((t, l) => t + r2(l.amount), 0));
+        if (sum !== r2(inv.total)) { errs.push(`Invoice "${inv.docNo}": The item amounts add up to ${fmtR(sum)}, not the total of ${fmtR(r2(inv.total))}.`); continue; }
+        if (!peFor.has(inv.date)) peFor.set(inv.date, await checkPostingDate(c, co, inv.date, req.user));
+        const pe = peFor.get(inv.date)!;
+        if (pe) { errs.push(`Invoice "${inv.docNo}": ${pe}`); continue; }
+      }
+      if (errs.length) throw new ApiError(400, errs.slice(0, 3).join('; '));
+      // create missing customers + item types
+      let newCustomers = 0, newTypes = 0;
+      for (const inv of p.invoices) {
+        const ck = inv.customer.toLowerCase().trim();
+        if (!custs.has(ck)) {
+          const code = await nextDocRef(c, co, 'customers', 'CUST', 1, 'code');
+          await c.query(`insert into customers (company_id, code, name, email, prov, credit_limit, terms) values ($1,$2,$3,'','Gauteng',0,'30 days')`, [co, code, inv.customer]);
+          await logEv(req.user!.id, req.user!.username, 'Customer added', `${inv.customer} (${code})`, co);
+          custs.set(ck, { code, name: inv.customer });
+          newCustomers++;
+        }
+        for (const l of inv.lines) {
+          const tk = l.name.toLowerCase().trim();
+          if (!types.has(tk)) {
+            const code = await nextDocRef(c, co, 'sales_item_types', 'NI', 1, 'code');
+            await c.query('insert into sales_item_types (company_id, code, name, price, gl, vat) values ($1,$2,$3,0,$4,$5)', [co, code, l.name, p.incomeGl, '15']);
+            await logEv(req.user!.id, req.user!.username, 'Sales item type added', `${code} · ${l.name}`, co);
+            types.set(tk, { code, name: l.name, gl: p.incomeGl, vat: '15' });
+            newTypes++;
+          }
+        }
+      }
+      // post — same shape as POST /sales-invoices (header + Dr 6100 / Cr income / Cr 9100 + party_ledger)
+      let posted = 0, totSum = 0;
+      for (const inv of p.invoices) {
+        const cust = custs.get(inv.customer.toLowerCase().trim())!;
+        const resolved = inv.lines.map((l) => {
+          const t = types.get(l.name.toLowerCase().trim())!;
+          const amt = r2(l.amount);
+          const ex = r2(amt / 1.15); // totals are VAT-inclusive (15%): vat = amt − excl keeps Σ lines == total
+          return { name: t.name, gl: t.gl, ex, vat: r2(amt - ex) };
+        });
+        const ex = r2(resolved.reduce((s, l) => s + l.ex, 0));
+        const vat = r2(resolved.reduce((s, l) => s + l.vat, 0));
+        const tot = r2(inv.total);
+        const id = await nextDocRef(c, co, 'sales_invoices', `SI-${inv.date.slice(0, 4)}`, 42);
+        const fyId = await fyIdFor(c, co, inv.date);
+        await c.query(
+          `insert into sales_invoices (company_id, id, fy_id, customer_code, invoice_date, due_date, ref, excl, vat, total)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          [co, id, fyId, cust.code, inv.date, inv.due, inv.docNo, ex, vat, tot],
+        );
+        const crLines: { acc: string; dr: number; cr: number; desc?: string }[] = resolved.map((l) => ({ acc: l.gl, dr: 0, cr: l.ex, desc: l.name }));
+        if (vat) crLines.push({ acc: '9100', dr: 0, cr: vat });
+        const jid = await postJournal(c, {
+          companyId: co, fyId, date: inv.date, ref: id,
+          src: 'Sales Invoice', srcType: 'sales_invoice', srcId: id, desc: cust.name, userId: req.user!.id,
+          lines: [{ acc: '6100', dr: tot, cr: 0 }, ...crLines],
+        });
+        await c.query(
+          `insert into party_ledger (company_id, party_type, party_code, entry_date, ref, doc_type, description, debit, credit, journal_id)
+           values ($1,'cust',$2,$3,$4,'Sales Invoice',$5,$6,0,$7)`,
+          [co, cust.code, inv.date, id, 'Sales Invoice — ' + inv.docNo, tot, jid],
+        );
+        posted++; totSum = r2(totSum + tot);
+      }
+      await logEv(req.user!.id, req.user!.username, 'Historic invoices imported', `${posted} invoices · ${fmtR(totSum)}`, co);
+      res.status(201).json({ inserted: posted, newCustomers, newTypes });
+    });
+  } catch (e) { next(e); }
+});
+
+// ── Credit Notes (legacy CCN form; reverse of SI) ──
 
 const cnSchema = z.object({
   customer: z.string().trim(),

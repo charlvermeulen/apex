@@ -8,17 +8,188 @@ import { parseDelim, parseNum, matchAcc, matchParty, type Party } from '../gl/gl
 
 const dayAdd = (iso: string, d: number): string => { const t = new Date(iso); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 
-// ── Sales Invoices: list (inv-list) + New Sales Invoice (saveSI2 port) ──
-interface Si { id: string; cust: string; custName: string; date: string; due: string; ex: number; vat: number; tot: number; status: string; }
+// ── Historic invoice import (Tax Invoice Export CSV — new feature, no legacy oracle) ──
+interface ImpInv { customer: string; docNo: string; date: string; due: string; total: number; lines: { name: string; amount: number }[] }
+
+// dd/mm/yyyy (the export's format) → ISO; ISO passes through
+const exportIso = (v: string): string => {
+  const t = (v || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : '';
+};
+const r2c = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
 @Component({
-  selector: 'app-cust-si', imports: [FormsModule],
+  selector: 'app-cust-si-import', imports: [FormsModule],
+  template: `
+  @if (key()) {
+    <div class="modal-bg" style="display:block" (click)="close()">
+      <div class="modal" style="width:860px" (click)="$event.stopPropagation()">
+        <div class="modal-hdr"><div class="modal-ttl">Import historic invoices</div><button class="modal-close" (click)="close()">✕</button></div>
+        <div style="font-size:12px;color:var(--tx2);margin-bottom:12px">Paste or upload a Tax Invoice Export CSV. The first nine columns (Customer Name, Document Number, Date, Due Date, Total, Amount Due…) are read by name; every remaining headed column becomes an invoice line (item type). Invoiced totals are treated as VAT-inclusive.</div>
+        <div class="fg" style="margin-bottom:12px"><label>Choose a CSV file…</label>
+          <input type="file" accept=".csv,text/csv" (change)="file($any($event.target))"></div>
+        <div class="fg" style="margin-bottom:12px"><label>…or paste rows copied from Excel / CSV</label>
+          <textarea [ngModel]="txt()" (ngModelChange)="txt.set($event); preview()" rows="5" style="font-family:monospace;font-size:12px"></textarea></div>
+        @if (headErr()) { <div class="form-err" style="display:block">{{headErr()}}</div> }
+        @if (needGl()) {
+          <div class="fr" style="margin-bottom:12px">
+            <div class="fg"><label>Income account for new item types *</label>
+              <select [(ngModel)]="incomeGl">
+                <option value="">— Select —</option>
+                @for (a of accs(); track a.code) { <option [value]="a.code">{{a.code}} — {{a.name}}</option> }</select></div>
+            <div class="fg"><label>&nbsp;</label><div style="font-size:12px;color:var(--tx2)">Item columns that don't match an existing item type are created against this account.</div></div>
+          </div>
+        }
+        @if (prev().length) {
+          <div style="font-size:13px;margin-bottom:8px"><strong>{{valid()}}</strong> valid, <strong style="color:var(--dn)">{{prev().length - valid()}}</strong> with errors · Total {{fmtR(totSum())}}
+            {{prev().length - valid() ? ' — rows with errors will be skipped.' : ''}}</div>
+          <div style="max-height:260px;overflow:auto;margin-bottom:12px"><table><thead><tr><th style="width:34px">#</th><th>Invoice</th><th>Customer</th><th>Date</th><th>Due</th><th class="tr">Total</th><th class="tr">Items</th><th>Status</th></tr></thead><tbody>
+            @for (p of prev(); track $index) { <tr><td>{{$index + 1}}</td><td>{{p.doc}}</td>
+              <td>{{p.cust}} @if (p.newCust && !p.e.length) { <span class="chip c-wn">new customer</span> }</td>
+              <td>{{p.date}}</td><td>{{p.due}}</td><td class="tr">{{p.tot ? fmtR(p.tot) : ''}}</td><td class="tr">{{p.sum ? fmtR(p.sum) : ''}}</td>
+              <td>@if (p.e.length) { <span class="chip c-dn">{{p.e.join('; ')}}</span> } @else { <span class="chip c-ok">OK</span> }</td></tr> }
+          </tbody></table></div>
+          @if (sendErr()) { <div class="form-err" style="display:block">{{sendErr()}}</div> }
+        } @else if (!headErr()) { <div style="font-size:12px;color:var(--txm);margin-bottom:12px">Choose a file or paste rows to preview them here.</div> }
+        <div class="btn-grp"><button class="btn btn-p" (click)="apply()" [disabled]="!valid() || busy()">Import {{valid()}} invoice{{valid() === 1 ? '' : 's'}}</button>
+          <button class="btn btn-s" (click)="close()">Cancel</button></div>
+      </div></div>
+  }`,
+})
+export class CustSiImportComponent {
+  fmtR = fmtR;
+  custs = input<{ code: string; name: string }[]>([]);
+  nits = input<{ code: string; name: string }[]>([]);
+  accs = input<{ code: string; name: string; type: string }[]>([]);
+  existingRefs = input<string[]>([]);
+  key = signal(false);
+  busy = signal(false);
+  txt = signal('');
+  headErr = signal(''); sendErr = signal('');
+  incomeGl = '';
+  done: ((r: { inserted: number; newCustomers: number; newTypes: number }) => void) | null = null;
+  private prevS = signal<{ raw: string; doc: string; cust: string; date: string; due: string; tot: number; sum: number; newCust: boolean; e: string[]; inv?: ImpInv }[]>([]);
+  prev = this.prevS.asReadonly();
+  valid = () => this.okInv().length;
+  private toast = inject(ToastService);
+  private api = inject(ApiService);
+  private cdr = inject(ChangeDetectorRef);
+
+  okInv = (): ImpInv[] => this.prevS().filter((p) => !p.e.length).map((p) => p.inv!);
+  totSum = () => this.okInv().reduce((t, i) => t + i.total, 0);
+  // an income account is only needed when some item column doesn't match an existing item type
+  needGl = () => !!this.okInv().some((i) => i.lines.some((l) => !this.nits().some((t) => t.name.toLowerCase().trim() === l.name.toLowerCase().trim())));
+
+  open(onDone: (r: { inserted: number; newCustomers: number; newTypes: number }) => void) {
+    this.key.set(true); this.txt.set(''); this.prevS.set([]); this.headErr.set(''); this.sendErr.set('');
+    this.incomeGl = this.accs().find((a) => a.type === 'Income')?.code ?? '';
+    this.done = onDone;
+  }
+  close() { if (!this.busy()) this.key.set(false); }
+  file(inp: HTMLInputElement) {
+    const f = inp.files?.[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => { this.txt.set(String(r.result).replace(/^﻿/, '')); this.preview(); };
+    r.readAsText(f);
+  }
+  preview() {
+    this.headErr.set(''); this.sendErr.set('');
+    const rows = parseDelim(this.txt());
+    const h = (rows[0] ?? []).map((c) => c.trim());
+    const nameIdx = h.findIndex((c) => /^customer name$/i.test(c));
+    const docIdx = h.findIndex((c) => /^document number$/i.test(c));
+    const dateIdx = h.findIndex((c) => /^date$/i.test(c));
+    const dueIdx = h.findIndex((c) => /^due date$/i.test(c));
+    const totIdx = h.findIndex((c) => /^total$/i.test(c));
+    const payIdx = h.findIndex((c) => /^amount due$/i.test(c));
+    if (nameIdx < 0 || docIdx < 0 || dateIdx < 0 || dueIdx < 0) {
+      this.prevS.set([]);
+      this.headErr.set(rows.length ? 'This doesn\'t look like a Tax Invoice Export — expected header columns Customer Name, Document Number, Customer Ref., Date, Due Date, Total, Amount Due.' : '');
+      return;
+    }
+    // item-type columns: everything after "Status" (or the last fixed column) up to the first blank header
+    let lastFixed = Math.max(nameIdx, docIdx, dateIdx, dueIdx, totIdx, payIdx);
+    const stIdx = h.findIndex((c) => /^status$/i.test(c));
+    if (stIdx > lastFixed) lastFixed = stIdx;
+    if (totIdx < 0 || payIdx < 0) { this.prevS.set([]); this.headErr.set('This doesn\'t look like a Tax Invoice Export — missing the Total and/or Amount Due column.'); return; }
+    const itemCols: { idx: number; name: string; e: string | null }[] = [];
+    for (let j = lastFixed + 1; j < h.length && h[j]; j++) itemCols.push({ idx: j, name: h[j], e: h[j].length < 2 || h[j].length > 60 ? `Item column "${h[j]}" must be 2–60 characters to create an item type.` : null });
+    const seen = new Set<string>();
+    const existing = new Set(this.existingRefs().map((r) => r.toLowerCase().trim()));
+    const out: { raw: string; doc: string; cust: string; date: string; due: string; tot: number; sum: number; newCust: boolean; e: string[]; inv?: ImpInv }[] = [];
+    rows.slice(1).filter((r) => r.some((c) => (c || '').trim())).slice(0, 500).forEach((r) => {
+      const e: string[] = [];
+      const cust = (r[nameIdx] || '').trim();
+      if (!cust) e.push('Customer name required.');
+      const docNo = (r[docIdx] || '').trim();
+      if (!docNo) e.push('Invoice number required.');
+      else if (seen.has(docNo.toLowerCase())) e.push(`Invoice number "${docNo}" appears more than once in the file.`);
+      else if (existing.has(docNo.toLowerCase())) e.push(`Invoice "${docNo}" has already been imported.`);
+      if (docNo) seen.add(docNo.toLowerCase());
+      const date = exportIso(r[dateIdx]);
+      if (!date) e.push(`Date "${(r[dateIdx] || '').trim()}" is not a valid dd/mm/yyyy date.`);
+      const due = exportIso(r[dueIdx]);
+      if (!due) e.push(`Due date "${(r[dueIdx] || '').trim()}" is not a valid dd/mm/yyyy date.`);
+      if (date && due && due < date) e.push('The due date cannot be before the invoice date.');
+      const total = parseNum(r[totIdx]);
+      if (!(total > 0)) e.push(`The invoiced total "${(r[totIdx] || '').trim()}" is not a valid amount.`);
+      const amountDue = parseNum(r[payIdx]);
+      let sum = 0;
+      const lines: { name: string; amount: number }[] = [];
+      for (const c of itemCols) {
+        if (c.e && !e.includes(c.e)) e.push(c.e);
+        const v = parseNum(r[c.idx]);
+        if (Number.isNaN(v) || v === 0) continue;
+        if (v < 0) { e.push(`Item column "${c.name}" amounts cannot be negative.`); continue; }
+        lines.push({ name: c.name, amount: r2c(v) });
+        sum = r2c(sum + r2c(v));
+      }
+      if (total > 0 && !lines.length) e.push('Every item amount is zero.');
+      if (total > 0 && lines.length && sum !== r2c(total)) e.push(`The item amounts add up to ${fmtR(sum)}, not the total of ${fmtR(total)}.`);
+      if (Number.isFinite(amountDue) && total > 0 && amountDue > 0 && amountDue < r2c(total))
+        e.push(`The amount due (${fmtR(amountDue)}) is less than the invoiced total (${fmtR(total)}) — part-paid invoices must be captured manually.`);
+      const newCust = !!cust && !this.custs().some((c) => c.name.toLowerCase().trim() === cust.toLowerCase().trim());
+      const inv: ImpInv = { customer: cust, docNo, date, due, total: total > 0 ? total : 0, lines };
+      out.push({ raw: r.join(' | '), doc: docNo, cust, date, due, tot: total > 0 ? total : 0, sum, newCust, e, inv: e.length ? undefined : inv });
+    });
+    this.prevS.set(out); this.cdr.detectChanges();
+  }
+  async apply() {
+    const invoices = this.okInv();
+    if (!invoices.length || this.busy()) return;
+    if (invoices.length > 250) { this.sendErr.set('Import up to 250 invoices at a time — split the file.'); return; }
+    if (this.needGl() && !this.incomeGl) { this.sendErr.set('Choose the income account for new item types.'); return; }
+    this.sendErr.set(''); this.busy.set(true);
+    try {
+      const r = await this.api.post<{ inserted: number; newCustomers: number; newTypes: number }>('/sales-invoices/import', { incomeGl: this.incomeGl, invoices });
+      const bits = [`Imported ${r.inserted} invoice${r.inserted === 1 ? '' : 's'}.`];
+      if (r.newCustomers) bits.push(`${r.newCustomers} new customer${r.newCustomers === 1 ? '' : 's'}.`);
+      if (r.newTypes) bits.push(`${r.newTypes} new item type${r.newTypes === 1 ? '' : 's'}.`);
+      this.toast.show(bits.join(' '));
+      this.busy.set(false); this.key.set(false);
+      this.done?.(r);
+    } catch (err) {
+      this.sendErr.set((err as ApiError).message); this.busy.set(false); this.cdr.detectChanges();
+    }
+  }
+}
+
+// ── Sales Invoices: list (inv-list) + New Sales Invoice (saveSI2 port) ──
+interface Si { id: string; cust: string; custName: string; date: string; due: string; ref?: string; ex: number; vat: number; tot: number; status: string; }
+
+@Component({
+  selector: 'app-cust-si', imports: [FormsModule, CustSiImportComponent],
   template: `
   <div class="card">
     <div class="notice"><i class="ti ti-info-circle"></i> <strong>Sales Invoice</strong> — one-off sale of goods or services (numbered SI-). Recurring contract and rental billing is done under Contract Billing and appears under Contract Invoices (numbered CINV-). SARS Tax Invoice — s20(4) VAT Act 89/1991. Must include supplier VAT No., customer VAT No., invoice number, date, description, quantity, unit price, VAT amount, and total.</div>
     <div class="tab-bar" style="margin:0 0 12px">
       <button class="tab" [class.active]="!newing()" (click)="list()">Sales Invoice List</button>
       <button class="tab" [class.active]="newing()" (click)="newInv()">New Sales Invoice</button>
+      @if (!newing()) {
+        <button class="tab" style="margin-left:auto" (click)="importSi()"><i class="ti ti-file-import"></i> Import historic invoices</button>
+      }
     </div>
 
     @if (!newing()) {
@@ -70,7 +241,8 @@ interface Si { id: string; cust: string; custName: string; date: string; due: st
         <button class="btn btn-p" (click)="save()" [disabled]="busy()"><i class="ti ti-device-floppy"></i> Save Invoice</button>
         <button class="btn btn-s" (click)="list()">Clear</button></div>
     }
-  </div>`,
+  </div>
+  <app-cust-si-import [custs]="custs()" [nits]="nits()" [accs]="accs()" [existingRefs]="inv().map((s) => s.ref || '')" />`,
 })
 export class CustSiComponent {
   fmtR = fmtR; dayMon = dayMon;
@@ -78,22 +250,28 @@ export class CustSiComponent {
   private toast = inject(ToastService);
   private cdr = inject(ChangeDetectorRef);
   auth = inject(AuthStore);
+  siImp = viewChild(CustSiImportComponent);
 
   inv = signal<Si[]>([]); custs = signal<{ code: string; name: string }[]>([]); items = signal<{ sku: string; name: string; sell: number; vat: string; avail: number }[]>([]); nits = signal<{ code: string; name: string; price: number; vat: string }[]>([]);
+  accs = signal<{ code: string; name: string; type: string }[]>([]);
   newing = signal(false); busy = signal(false); err = signal('');
   lines = signal<{ type: string; item: string; qty: number; price: number; vat: number; lt: number; vt: number }[]>([]);
   f = { customer: '', date: todayIso(), due: dayAdd(todayIso(), 30), ref: '' };
 
   constructor() { void this.reload(); }
   async reload() {
-    const [inv, custs, items, nits] = await Promise.all([
+    const [inv, custs, items, nits, accs] = await Promise.all([
       this.api.get<Si[]>('/sales-invoices'), this.api.get<{ code: string; name: string }[]>('/customers'),
-      this.api.get<{ sku: string; name: string; sell: number; vat: string; moves: number; open: number }[]>('/inv/items'),
-      this.api.get<{ code: string; name: string; price: number; vat: string }[]>('/sitypes'),
+      this.api.get<{ sku: string; name: string; sell: number; vat: string; moves: number; open: number }[]>('/inv/items').catch(() => [] as { sku: string; name: string; sell: number; vat: string; moves: number; open: number }[]),
+      this.api.get<{ code: string; name: string; price: number; vat: string }[]>('/sitypes').catch(() => [] as { code: string; name: string; price: number; vat: string }[]),
+      this.api.get<{ code: string; name: string; type: string }[]>('/gl/accounts').catch(() => [] as { code: string; name: string; type: string }[]),
     ]);
     this.inv.set(inv); this.custs.set(custs);
     this.items.set(items.map((i) => ({ ...i, avail: (i.open || 0) + (i.moves || 0) })));
-    this.nits.set(nits); this.cdr.detectChanges();
+    this.nits.set(nits); this.accs.set(accs); this.cdr.detectChanges();
+  }
+  importSi() {
+    this.siImp()?.open(async () => { await this.reload(); });
   }
   list() { this.newing.set(false); this.cd(); }
   newInv() {
